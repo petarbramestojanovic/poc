@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { externalRefSchema } from '../../core/external-ref.ts'
 import { ianaTimezone } from '../../core/schemas.ts'
-import { companyRefSchema } from '../companies/input.ts'
+import { companyByRefSchema, companyRefSchema } from '../companies/input.ts'
 
 // What it takes to set a campaign up, in our own vocabulary and nothing else. This is the one
 // input the setup service understands: the Salesforce webhook (modules/salesforce/) builds this
@@ -133,6 +133,10 @@ export const managerSchema = z.strictObject({
 
 export const CAMPAIGN_STATUSES = ['draft', 'active', 'archived'] as const
 
+/** How the CRM says the deal was made: with the client itself, or through an agency. */
+export const CLIENT_TYPES = ['direct', 'indirect'] as const
+export type ClientType = (typeof CLIENT_TYPES)[number]
+
 /** The campaign's own fields. A person never edits them: they come from the CRM push. */
 export const campaignFields = {
   name,
@@ -154,6 +158,8 @@ export const campaignFields = {
   ownerName: dealTextSchema.optional(),
   manager: managerSchema.optional(),
   externalModifiedAt: dealTimestampSchema.optional(),
+  /** Stated by the CRM, never derived from who the client is. A push cannot clear it. */
+  clientType: z.enum(CLIENT_TYPES).optional(),
 }
 
 /** Shared by every schema that carries both dates. */
@@ -167,6 +173,14 @@ export const campaignSetupSchema = z
     /** Set by a caller that will push this campaign again; omitted for one typed in by hand. */
     externalRef: externalRefSchema.optional(),
     company: companyRefSchema,
+    /**
+     * The client the campaign is for (the advertiser), by its external reference: another company
+     * than the billed one on a deal through an agency, the same one on a direct deal. The CRM's
+     * adapter decides who that is. Left out: not stated, and the campaign keeps the client it has.
+     * Unlike the billed company, the client follows the push when it names another one. A client
+     * that is not a company yet and comes without a name is left as it is, with a warning.
+     */
+    client: companyByRefSchema.optional(),
     ...campaignFields,
     sources: z.array(sourceSetupSchema).default([]),
   })

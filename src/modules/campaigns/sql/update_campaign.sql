@@ -18,9 +18,11 @@ UPDATE app.campaign
        manager_external_id = $17,
        manager_name = $18,
        external_modified_at = $19::timestamptz,
+       client_company_id = $20::uuid,
+       client_type = $21,
        updated_at = now()
  WHERE id = $1
 RETURNING id, company_id, name, primary_source, timezone, languages, starts_on, ends_on, status,
           price, currency, amount, amount_currency, deal_type, country, creative_types, owner_name,
           manager_external_id, manager_name, external_modified_at, industry, industry_source,
-          external_system, external_id, created_at, updated_at;
+          client_company_id, client_type, external_system, external_id, created_at, updated_at;

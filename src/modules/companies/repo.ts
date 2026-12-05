@@ -13,6 +13,7 @@ const sql = loadSql(import.meta.url, [
   'find_company_by_name',
   'insert_company',
   'update_company_name',
+  'rename_company_unless_billed',
   'list_companies',
 ] as const)
 
@@ -81,11 +82,32 @@ export async function updateCompanyName(
   return toCompany(required(rows[0], 'update_company_name'))
 }
 
+/**
+ * Renames a company no campaign is billed to; undefined when one is, and the name stays (a billed
+ * company is named by its own record alone).
+ */
+export async function renameCompanyUnlessBilled(
+  q: Queryable,
+  id: string,
+  name: string,
+): Promise<CompanyRecord | undefined> {
+  return first(await q.query<CompanyRow>(sql.rename_company_unless_billed, [id, name]))
+}
+
 export interface CompanyListItem extends CompanyRecord {
+  /** Campaigns billed to it. */
   campaigns: number
+  /** Campaigns it is the client of, billed to it or to an agency. */
+  clientCampaigns: number
 }
 
 export async function listCompanies(q: Queryable): Promise<CompanyListItem[]> {
-  const rows = await q.query<CompanyRow & { campaigns: number }>(sql.list_companies)
-  return rows.map((row) => ({ ...toCompany(row), campaigns: row.campaigns }))
+  const rows = await q.query<CompanyRow & { campaigns: number; client_campaigns: number }>(
+    sql.list_companies,
+  )
+  return rows.map((row) => ({
+    ...toCompany(row),
+    campaigns: row.campaigns,
+    clientCampaigns: row.client_campaigns,
+  }))
 }

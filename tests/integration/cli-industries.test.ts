@@ -167,4 +167,23 @@ describe('npm run industries -- backfill', () => {
     )
     expect(await stored()).toMatchObject({ lidl: [null, null] })
   })
+
+  it("goes by the client's name when a campaign has a client, not the billed agency's", async () => {
+    const [client] = await sql<{ id: string }>(
+      `INSERT INTO app.company (name) VALUES ('IT CliInd Lidl Stiftung') RETURNING id`,
+    )
+    await sql(
+      `INSERT INTO app.campaign
+         (company_id, client_company_id, client_type, name, primary_source, external_system, external_id)
+       SELECT company_id, $1, 'indirect', 'IT CliInd Winter Promo', 'zeus', 'salesforce', 'it-cliind-client'
+         FROM app.campaign WHERE external_id = 'it-cliind-mystery'`,
+      [client?.id],
+    )
+
+    expect(await backfill({ dryRun: true })).toBe(0)
+
+    expect(out.find((line) => line.startsWith('it-cliind-client '))).toBe(
+      'it-cliind-client  — → Food Retail  (map)',
+    )
+  })
 })

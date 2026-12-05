@@ -11,6 +11,7 @@ const sql = loadSql(import.meta.url, [
   'set_industry_if_empty',
   'set_industry_unless_manual',
   'set_industry_manual',
+  'clear_industry_unless_manual',
   'list_unclassified',
 ] as const)
 
@@ -23,6 +24,7 @@ export interface IndustryDefinition {
 export interface ClassificationSubject {
   id: string
   name: string
+  /** The client's name when the campaign has a client, else the billed company's. */
   companyName: string
   country: string | null
   industry: string | null
@@ -81,6 +83,18 @@ export async function setIndustryUnlessManual(
   )
 }
 
+/**
+ * Undoes what the keyword table or the LLM decided, never a person's value; false when there was
+ * nothing to undo. For the setup's transaction, when a push changes the company a campaign is
+ * classified by: the campaign is then classified again like one that never had an industry.
+ */
+export async function clearIndustryUnlessManual(
+  q: Queryable,
+  campaignId: string,
+): Promise<boolean> {
+  return (await q.query(sql.clear_industry_unless_manual, [campaignId])).length === 1
+}
+
 /** A campaign's industry and who set it, as the manual route answers. */
 export interface IndustryAssignment {
   id: string
@@ -111,6 +125,7 @@ export interface BackfillCandidate {
   /** The CRM's id (the Salesforce opportunity), which an operator recognises. */
   externalId: string | null
   name: string
+  /** The client's name when the campaign has a client, else the billed company's. */
   companyName: string
   industry: string | null
   industrySource: IndustrySource | null

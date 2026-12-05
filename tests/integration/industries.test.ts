@@ -13,12 +13,14 @@ import {
 import type { IngestSummary } from '../../src/modules/salesforce/ingest.ts'
 import { createDefaultRegistry } from '../../src/modules/sync/connectors/index.ts'
 import { createRunTracker, type RunTracker } from '../../src/modules/sync/engine.ts'
+import { at } from '../helpers.ts'
 import { useTransactionalClient } from './db.ts'
 
 // A campaign's industry after a Salesforce push: the keyword table in the setup's transaction,
-// the LLM behind the answer, a value once set never changed by a push, a person's never by the
-// classifier. Over HTTP with a scripted OpenRouter. Opportunity ids start with '006ITINDUSTRY'
-// and account ids with '001ITINDUSTRY'; no other test file writes either.
+// the LLM behind the answer, a value once set changed by a push only when the push changes who the
+// campaign is for (then it is classified again), a person's never by anything. Over HTTP with a
+// scripted OpenRouter. Opportunity ids start with '006ITINDUSTRY' and account ids with
+// '001ITINDUSTRY'; no other test file writes either.
 
 const ADMIN = 'a-long-enough-operator-token-0123456789'
 const INBOUND = 'it-industry-inbound-token-long-enough-0123456789'
@@ -174,7 +176,7 @@ describe('campaign industry after a Salesforce push', () => {
     expect(prompts).toHaveLength(1)
   })
 
-  it('sends the campaign name, the account name and the country, nothing else of the deal', async () => {
+  it('sends the campaign name, a company name and the country, nothing else of the deal', async () => {
     await push(record(2))
 
     const [prompt = ''] = prompts
@@ -184,6 +186,139 @@ describe('campaign industry after a Salesforce push', () => {
     for (const said of ['13068', 'Erika', 'Media Solutions', 'Reveal Ad', '13.0682', opp(2)]) {
       expect(prompt).not.toContain(said)
     }
+  })
+
+  // Since 0020 a campaign can name its client. The billed account is often an agency, which says
+  // nothing about the industry: the client's name is what both steps go by.
+  describe('a campaign with a client', () => {
+    const client = {
+      Client_Type__c: 'Indirect',
+      Related_Account__c: '001ITINDUSTRYCLNT1',
+      Related_Account__Name__c: 'IT Industry Client AG',
+    }
+
+    it("tells the LLM the client's name, never the agency's", async () => {
+      await push(record(20, client))
+
+      const [prompt = ''] = prompts
+      expect(prompt).toContain('Kunde: IT Industry Client AG')
+      expect(prompt).not.toContain('IT Industry Agency GmbH')
+      expect(prompt).not.toContain('001ITINDUSTRYCLNT1')
+    })
+
+    it("finds a known brand in the client's name, in the push itself", async () => {
+      const summary = await push(
+        record(21, { ...client, Related_Account__Name__c: 'IT Industry LIDL Stiftung' }),
+      )
+
+      expect(summary).toMatchObject({ created: 1, classifying: 0 })
+      expect(await stored(21)).toMatchObject({ industry: 'Food Retail', source: 'map' })
+      expect(prompts).toEqual([])
+    })
+
+    it('goes by the billed account while the client has no name yet', async () => {
+      const summary = await push(record(22, { ...client, Related_Account__Name__c: undefined }))
+
+      expect(summary).toMatchObject({ created: 1, classifying: 1 })
+      expect(at(prompts)).toContain('Kunde: IT Industry Agency GmbH')
+    })
+
+    // What the table or the LLM decided, it decided for the company the campaign was for then.
+    // A push that changes that company undoes it, and the campaign is classified again.
+    it('classifies again by the client as soon as a push brings it, and never a value a person set', async () => {
+      // Classified while the campaign had no client: by the agency's name.
+      answer = () => completion('Other Industries')
+      await push(record(23))
+      await push(record(24))
+      expect(await stored(23)).toMatchObject({ industry: 'Other Industries', source: 'llm' })
+      const byHand = await stored(24)
+      await db.query(
+        `UPDATE app.campaign SET industry = 'Retail', industry_source = 'manual' WHERE id = $1`,
+        [byHand?.id],
+      )
+
+      prompts = []
+      answer = () => completion('FMCG / CPG')
+      const summary = await push([record(23, client), record(24, client)])
+
+      expect(summary).toMatchObject({ updated: 2, classifying: 1 })
+      expect(await stored(23)).toMatchObject({ industry: 'FMCG / CPG', source: 'llm' })
+      expect(await stored(24)).toMatchObject({ industry: 'Retail', source: 'manual' })
+      expect(prompts).toHaveLength(1)
+      expect(at(prompts)).toContain('Kunde: IT Industry Client AG')
+    })
+
+    it('classifies again when the campaign moves to another client', async () => {
+      await push(record(25, client))
+      expect(await stored(25)).toMatchObject({ industry: 'Retail', source: 'llm' })
+
+      prompts = []
+      answer = () => completion('Automotive')
+      const summary = await push(
+        record(25, {
+          ...client,
+          Related_Account__c: '001ITINDUSTRYCLNT2',
+          Related_Account__Name__c: 'IT Industry Other Client AG',
+        }),
+      )
+
+      expect(summary).toMatchObject({ updated: 1, classifying: 1 })
+      expect(await stored(25)).toMatchObject({ industry: 'Automotive', source: 'llm' })
+      expect(at(prompts)).toContain('Kunde: IT Industry Other Client AG')
+    })
+
+    // A direct deal that only now says so: its client is the account it was classified by already.
+    it('leaves the industry alone when the billed account turns out to be the client', async () => {
+      await push(record(26))
+      const before = await stored(26)
+      expect(before).toMatchObject({ industry: 'Retail', source: 'llm' })
+
+      prompts = []
+      const summary = await push(record(26, { Client_Type__c: 'Direct' }))
+
+      expect(summary).toMatchObject({ updated: 1, classifying: 0 })
+      expect(await stored(26)).toEqual(before)
+      expect(prompts).toEqual([])
+    })
+
+    it('leaves it alone while the client cannot be resolved', async () => {
+      await push(record(27))
+
+      prompts = []
+      const summary = await push(record(27, { ...client, Related_Account__Name__c: undefined }))
+
+      expect(summary).toMatchObject({ classifying: 0 })
+      expect(await stored(27)).toMatchObject({ industry: 'Retail', source: 'llm' })
+      expect(prompts).toEqual([])
+    })
+
+    it('keeps a known brand through the change: the table finds it again, and asks no one', async () => {
+      await push(record(28, { Name: 'DE2611 IT Industry LIDL Punkte' }))
+      expect(await stored(28)).toMatchObject({ industry: 'Food Retail', source: 'map' })
+
+      const summary = await push(record(28, { ...client, Name: 'DE2611 IT Industry LIDL Punkte' }))
+
+      expect(summary).toMatchObject({ updated: 1, classifying: 1 })
+      expect(await stored(28)).toMatchObject({ industry: 'Food Retail', source: 'map' })
+      expect(prompts).toEqual([])
+    })
+
+    // The old answer was for another company, so it is not kept as if it were this one's: the
+    // campaign is empty until an answer comes, and every later push asks again.
+    it('stays without an industry while the LLM has no answer, and the next push asks again', async () => {
+      await push(record(29))
+      expect(await stored(29)).toMatchObject({ industry: 'Retail', source: 'llm' })
+
+      answer = () => new Response('upstream down', { status: 503 })
+      await push(record(29, client))
+      expect(await stored(29)).toMatchObject({ industry: null, source: null })
+
+      answer = () => completion('FMCG / CPG')
+      const summary = await push(record(29, client))
+
+      expect(summary).toMatchObject({ unchanged: 1, classifying: 1 })
+      expect(await stored(29)).toMatchObject({ industry: 'FMCG / CPG', source: 'llm' })
+    })
   })
 
   it('gives a known brand its industry in the push itself, and asks no one', async () => {

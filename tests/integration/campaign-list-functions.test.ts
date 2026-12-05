@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { at } from '../helpers.ts'
 import { sqlstateOf, useTransactionalClient } from './db.ts'
 
-// Migrations 0017 and 0018: the two functions the frontend lists campaigns with. They are
+// Migrations 0017, 0018 and 0021: the two functions the frontend lists campaigns with. They are
 // SECURITY DEFINER, because a reader has no grant on app.company and gets a company's name here and
 // nowhere else. Since 0018 a row also carries the campaign's numbers (from its primary source only),
-// its delivery against the planned impressions, and the deal's country and owner.
+// its delivery against the planned impressions, and the deal's country and owner; since 0021 the
+// client the campaign is for, as columns, filters, sort and search.
 //
 // Every test runs in a transaction that is rolled back. It first removes the campaigns that are
 // there, so the fixture below is the whole list: `total`, the defaults and the empty answer are
@@ -19,7 +20,7 @@ import { sqlstateOf, useTransactionalClient } from './db.ts'
 const DENIED = '42501' // insufficient_privilege
 
 const LIST_SIGNATURE =
-  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[])'
+  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[])'
 const OPTIONS_SIGNATURE = 'analytics.list_campaign_filter_options()'
 
 const uuid = (n: number): string =>
@@ -77,7 +78,9 @@ const NUMBER_KEYS = [
   'delivered_impressions',
   'delivery',
 ]
-const ROW_KEYS = [...RECORD_KEYS, ...DEAL_KEYS, ...NUMBER_KEYS].sort()
+/** The keys 0021 adds: who the campaign is for. */
+const CLIENT_KEYS = ['client_id', 'client_name', 'client_type']
+const ROW_KEYS = [...RECORD_KEYS, ...DEAL_KEYS, ...NUMBER_KEYS, ...CLIENT_KEYS].sort()
 /** A campaign without a number: no analytics row, no planned impressions. */
 const NO_NUMBERS = Object.fromEntries(NUMBER_KEYS.map((key) => [key, null]))
 
@@ -93,6 +96,8 @@ interface FilterOptions {
   sources: string[]
   countries: string[]
   owners: string[]
+  clients: { id: string; name: string }[]
+  client_types: string[]
 }
 
 /** The arguments as the frontend names them; it sends only the ones that are set. */
@@ -113,9 +118,11 @@ type ListArgs = Partial<{
   p_to: string | null
   p_countries: string[] | null
   p_owners: string[] | null
+  p_client_ids: string[] | null
+  p_client_types: string[] | null
 }>
 
-describe('the campaign list functions (0017, 0018)', () => {
+describe('the campaign list functions (0017, 0018, 0021)', () => {
   const { sql } = useTransactionalClient()
 
   const asReader = () => sql('SET LOCAL ROLE authenticated')
@@ -252,6 +259,10 @@ describe('the campaign list functions (0017, 0018)', () => {
       for (const key of fromCampaign) expect(readable.has(key), key).toBe(true)
       // 0018 lets these two of the deal out through the functions, approved; their grant stays closed.
       for (const key of DEAL_KEYS) expect(readable.has(key), key).toBe(false)
+      // 0021 lets the client out the same way: its two columns stay closed.
+      for (const key of ['client_company_id', 'client_type']) {
+        expect(readable.has(key), key).toBe(false)
+      }
     })
 
     it('is one function, so a call by argument names is never ambiguous', async () => {
@@ -293,6 +304,9 @@ describe('the campaign list functions (0017, 0018)', () => {
         updated_at: '2026-02-03T10:00:00.000Z',
         country: null,
         owner_name: null,
+        client_id: null,
+        client_name: null,
+        client_type: null,
         ...NO_NUMBERS,
       })
       // ISO 8601 with an offset, as PostgREST prints a timestamptz.
@@ -689,11 +703,15 @@ describe('the campaign list functions (0017, 0018)', () => {
         sources: ['nexd', 'zeus'],
         countries: [],
         owners: [],
+        clients: [],
+        client_types: [],
       })
     })
 
-    it('has exactly the six lists', async () => {
+    it('has exactly the eight lists', async () => {
       expect(Object.keys(await options()).sort()).toEqual([
+        'client_types',
+        'clients',
         'companies',
         'countries',
         'industries',
@@ -737,7 +755,7 @@ describe('the campaign list functions (0017, 0018)', () => {
       }
     })
 
-    it('gives six empty lists, never null, when there is no campaign', async () => {
+    it('gives eight empty lists, never null, when there is no campaign', async () => {
       await asService()
       await sql('DELETE FROM app.campaign')
       await asReader()
@@ -748,6 +766,8 @@ describe('the campaign list functions (0017, 0018)', () => {
         sources: [],
         countries: [],
         owners: [],
+        clients: [],
+        client_types: [],
       })
       expect(await list()).toEqual({ total: 0, rows: [] })
     })
@@ -1449,6 +1469,212 @@ describe('the campaign list functions (0017, 0018)', () => {
           expect((await list({ p_owners: [owner] })).total).toBeGreaterThan(0)
         }
       })
+    })
+  })
+
+  // 0021. ALPHA and BETA are billed (agencies, say); DELTA is only ever a client.
+  //   C1  billed ALPHA  client DELTA  indirect
+  //   C2  billed ALPHA  client ALPHA  direct      (its own client)
+  //   C3  billed BETA   client DELTA  indirect    (the same client through another agency)
+  //   C4  billed BETA   no client, no type
+  //   C5  billed ALPHA  no client     indirect    (Salesforce named none)
+  describe('the client (0021)', () => {
+    const DELTA = uuid(5)
+
+    beforeEach(async () => {
+      await asService()
+      await sql(`INSERT INTO app.company (id, name) VALUES ($1, 'clf delta Brand')`, [DELTA])
+      await sql(
+        `UPDATE app.campaign c
+            SET client_company_id = v.client::uuid, client_type = v.type
+           FROM (VALUES ($1::uuid, $6, 'indirect'), ($2, $7, 'direct'), ($3, $6, 'indirect'),
+                        ($4, NULL, NULL), ($5, NULL, 'indirect')) AS v (id, client, type)
+          WHERE c.id = v.id`,
+        [C1, C2, C3, C4, C5, DELTA, ALPHA],
+      )
+      await asReader()
+    })
+
+    const clientOf = async (id: string) => {
+      const row = (await list({ p_limit: 100 })).rows.find((r) => r.id === id)
+      return [row?.client_id, row?.client_name, row?.client_type]
+    }
+
+    describe('on a row', () => {
+      it('is the client beside the billed company, each with its own id and name', async () => {
+        const row = at((await list({ p_search: 'apple' })).rows)
+        expect(row).toMatchObject({
+          company_id: ALPHA,
+          company_name: 'clf Alpha Markets',
+          client_id: DELTA,
+          client_name: 'clf delta Brand',
+          client_type: 'indirect',
+        })
+      })
+
+      it('is the billed company itself on a direct deal', async () => {
+        expect(await clientOf(C2)).toEqual([ALPHA, 'clf Alpha Markets', 'direct'])
+      })
+
+      it('is null while nobody said who it is, and the type is what was stated', async () => {
+        expect(await clientOf(C4)).toEqual([null, null, null])
+        expect(await clientOf(C5)).toEqual([null, null, 'indirect'])
+      })
+
+      it('never derives the type from the two companies', async () => {
+        await asService()
+        await sql(`UPDATE app.campaign SET client_type = 'indirect' WHERE id = $1`, [C2])
+        await sql(`UPDATE app.campaign SET client_type = NULL WHERE id = $1`, [C1])
+        await asReader()
+        expect(await clientOf(C2)).toEqual([ALPHA, 'clf Alpha Markets', 'indirect'])
+        expect(await clientOf(C1)).toEqual([DELTA, 'clf delta Brand', null])
+      })
+
+      it('leaves every other key of the row as it was', async () => {
+        const row = at((await list({ p_search: 'apple' })).rows)
+        expect(Object.keys(row).sort()).toEqual(ROW_KEYS)
+        expect(row).toMatchObject({ id: C1, sources: ['nexd', 'zeus'], price: 12.5, ...NO_NUMBERS })
+      })
+    })
+
+    describe('filters', () => {
+      it('by client, any of the listed, through whichever company it is billed', async () => {
+        expect(await idSet({ p_client_ids: [DELTA] })).toEqual([C1, C3])
+        expect(await idSet({ p_client_ids: [ALPHA] })).toEqual([C2])
+        expect(await idSet({ p_client_ids: [ALPHA, DELTA] })).toEqual([C1, C2, C3])
+        expect((await list({ p_client_ids: [DELTA], p_limit: 1 })).total).toBe(2)
+      })
+
+      it('keeps the company filter about who is billed: ALPHA is billed for three and the client of one', async () => {
+        expect(await idSet({ p_company_ids: [ALPHA] })).toEqual([C1, C2, C5])
+        expect(await idSet({ p_client_ids: [ALPHA] })).toEqual([C2])
+      })
+
+      it('never matches a campaign without a client, and a company that is nobody’s client matches none', async () => {
+        expect(await idSet({ p_client_ids: [BETA] })).toEqual([])
+        expect(await idSet({ p_client_ids: [GAMMA] })).toEqual([])
+        expect(await idSet({ p_client_ids: [] })).toEqual([])
+      })
+
+      it('by type, as stored', async () => {
+        expect(await idSet({ p_client_types: ['direct'] })).toEqual([C2])
+        expect(await idSet({ p_client_types: ['indirect'] })).toEqual([C1, C3, C5])
+        expect(await idSet({ p_client_types: ['direct', 'indirect'] })).toEqual([C1, C2, C3, C5])
+        expect(await idSet({ p_client_types: ['Direct'] })).toEqual([])
+        expect(await idSet({ p_client_types: [] })).toEqual([])
+      })
+
+      it('combine with the others by AND', async () => {
+        expect(await idSet({ p_client_ids: [DELTA], p_company_ids: [BETA] })).toEqual([C3])
+        expect(await idSet({ p_client_ids: [DELTA], p_client_types: ['direct'] })).toEqual([])
+        expect(await idSet({ p_client_types: ['indirect'], p_status: 'active' })).toEqual([C1, C5])
+        expect(await idSet({ p_client_ids: [DELTA], p_search: 'cherry' })).toEqual([C3])
+      })
+
+      it.each<[string, ListArgs]>([
+        ['a type', { p_client_types: ["direct' OR '1'='1"] }],
+        ['a type pattern', { p_client_types: ['%'] }],
+      ])('takes %s as data, never as SQL or a pattern', async (_name, args) => {
+        expect(await list(args)).toEqual({ total: 0, rows: [] })
+      })
+
+      it('refuses a client id that is no id', async () => {
+        expect(await sqlstateOf(() => list({ p_client_ids: ['not-a-uuid'] }))).toBe('22P02')
+        expect((await list()).total).toBe(5)
+      })
+    })
+
+    describe('search', () => {
+      it('finds a campaign by its client’s name, without regard to case', async () => {
+        expect(await idSet({ p_search: 'DELTA' })).toEqual([C1, C3])
+        expect(await idSet({ p_search: 'delta brand' })).toEqual([C1, C3])
+      })
+
+      it('needs every word somewhere: the client’s name and the campaign’s', async () => {
+        expect(await idSet({ p_search: 'delta cherry' })).toEqual([C3])
+        expect(await idSet({ p_search: 'delta banana' })).toEqual([])
+      })
+
+      it('never matches a word across the company’s name and the client’s', async () => {
+        // 'Markets' ends the company's name and 'clf' starts the client's.
+        expect(await idSet({ p_search: 'marketsclf' })).toEqual([])
+        expect(await idSet({ p_search: 'markets clf' })).toEqual([C1, C2, C5])
+      })
+    })
+
+    describe('sort', () => {
+      it('by the client’s name, without regard to case, campaigns without one last both ways', async () => {
+        // 'clf Alpha Markets' (C2) before 'clf delta Brand' (C3 is newer than C1); none: C5, C4.
+        expect(await ids({ p_sort: 'client_name' })).toEqual([C2, C3, C1, C5, C4])
+        expect(await ids({ p_sort: 'client_name', p_sort_desc: true })).toEqual([
+          C3,
+          C1,
+          C2,
+          C5,
+          C4,
+        ])
+      })
+
+      it('by type, the campaigns without one last both ways', async () => {
+        expect(await ids({ p_sort: 'client_type' })).toEqual([C2, C5, C3, C1, C4])
+        expect(await ids({ p_sort: 'client_type', p_sort_desc: true })).toEqual([
+          C5,
+          C3,
+          C1,
+          C2,
+          C4,
+        ])
+      })
+
+      it('still sorts by the billed company under its own name', async () => {
+        expect(await ids({ p_sort: 'company_name' })).toEqual([C5, C2, C1, C4, C3])
+      })
+
+      it('pages a sort by client like any other', async () => {
+        const all = await ids({ p_sort: 'client_name' })
+        const paged = [
+          ...(await ids({ p_sort: 'client_name', p_limit: 2 })),
+          ...(await ids({ p_sort: 'client_name', p_limit: 2, p_offset: 2 })),
+          ...(await ids({ p_sort: 'client_name', p_limit: 2, p_offset: 4 })),
+        ]
+        expect(paged).toEqual(all)
+      })
+    })
+
+    describe('the filter options', () => {
+      it('offer every company that is a client, and the types in use', async () => {
+        const offered = await options()
+        expect(offered.clients).toEqual([
+          { id: ALPHA, name: 'clf Alpha Markets' },
+          { id: DELTA, name: 'clf delta Brand' },
+        ])
+        expect(offered.client_types).toEqual(['direct', 'indirect'])
+      })
+
+      it('keep `companies` about who is billed: a company that is only a client is not in it', async () => {
+        expect((await options()).companies).toEqual([
+          { id: ALPHA, name: 'clf Alpha Markets' },
+          { id: BETA, name: 'CLF beta Foods' },
+        ])
+      })
+
+      it('offer values the list accepts back', async () => {
+        const offered = await options()
+        for (const client of offered.clients) {
+          const page = await list({ p_client_ids: [client.id] })
+          expect(page.total).toBeGreaterThan(0)
+          for (const row of page.rows) expect(row.client_name).toBe(client.name)
+        }
+        for (const type of offered.client_types) {
+          expect((await list({ p_client_types: [type] })).total).toBeGreaterThan(0)
+        }
+      })
+    })
+
+    it('gives a reader the client here and nowhere else', async () => {
+      expect(await sqlstateOf(() => sql('SELECT client_company_id FROM app.campaign'))).toBe(DENIED)
+      expect(await sqlstateOf(() => sql('SELECT client_type FROM app.campaign'))).toBe(DENIED)
+      expect(await sqlstateOf(() => sql('SELECT name FROM app.company'))).toBe(DENIED)
     })
   })
 })

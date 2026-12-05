@@ -7,8 +7,10 @@ import type { IndustryDefinition } from './repo.ts'
 // brand the keyword table does not know. The prompt is the one of Brame's KPI dashboard, word for
 // word, so both services classify alike.
 //
-// What leaves the service: the campaign name, the company (account) name and the country, and the
-// industries with their definitions. Nothing else from a deal (approved with migration 0015).
+// What leaves the service: the campaign name, a company name and the country, and the industries
+// with their definitions. The company is the campaign's client when it has one, else the company
+// it is billed to (approved 2026-12-03, with migration 0020: the billed company is often an agency,
+// which says nothing about the industry). Nothing else from a deal (approved with migration 0015).
 // What is logged: why a call failed, never the prompt, the names or the model's answer.
 //
 // The model can never create an industry: whatever it says is matched against the list, and an
