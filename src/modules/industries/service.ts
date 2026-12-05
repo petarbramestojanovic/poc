@@ -14,6 +14,11 @@ import * as repo from './repo.ts'
 // Once set, an industry never changes on its own: the write is one guarded UPDATE that only lands
 // while the campaign has none, so a value a person set in the meantime always wins. The LLM call
 // happens before it, outside any transaction, holding no lock and no connection.
+//
+// One thing empties it again: a push that changes the company the campaign is classified by (its
+// client, else the billed company) undoes what the table or the LLM decided for the previous one
+// (clear_industry_unless_manual.sql, in the setup's transaction), and the campaign comes here
+// like one that never had an industry. A person's value is never undone.
 
 /**
  * The service's share of the pool for classification. A push of 200 opportunities can hand over

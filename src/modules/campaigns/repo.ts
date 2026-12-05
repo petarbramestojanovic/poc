@@ -8,7 +8,7 @@ import {
 } from '../../core/external-ref.ts'
 import type { IndustrySource } from '../industries/map.ts'
 import type { ProvisionedResourceRecord } from '../sync/types.ts'
-import type { Amount, EntitySetup, Price, SourceSetup } from './input.ts'
+import type { Amount, ClientType, EntitySetup, Price, SourceSetup } from './input.ts'
 
 // Every campaign-setup statement, one function each. SQL lives in ./sql/*.sql and is read at
 // import time. Rows are turned into the camelCase records the service and the routes speak.
@@ -59,7 +59,18 @@ export interface CampaignDealFields {
   externalModifiedAt: string | null
 }
 
-export interface CampaignRecord extends CampaignDealFields {
+/**
+ * Who the campaign is for (migration 0020). The client is a company like the billed one, and may
+ * be the same; both come from the CRM push and follow it.
+ */
+export interface CampaignClientFields {
+  /** NULL until the CRM says who the client is. */
+  clientCompanyId: string | null
+  /** As the CRM states the deal, never derived from the two companies. */
+  clientType: ClientType | null
+}
+
+export interface CampaignRecord extends CampaignDealFields, CampaignClientFields {
   id: string
   companyId: string
   name: string
@@ -82,7 +93,7 @@ export interface CampaignRecord extends CampaignDealFields {
 }
 
 /** The editable columns of a campaign, all of them: an edit writes the merged row back. */
-export interface CampaignValues extends CampaignDealFields {
+export interface CampaignValues extends CampaignDealFields, CampaignClientFields {
   name: string
   primarySource: string
   timezone: string
@@ -118,6 +129,8 @@ interface CampaignRow extends ExternalRefColumns {
   external_modified_at: Date | null
   industry: string | null
   industry_source: IndustrySource | null
+  client_company_id: string | null
+  client_type: ClientType | null
   created_at: Date
   updated_at: Date
 }
@@ -154,6 +167,8 @@ const toCampaign = (row: CampaignRow): CampaignRecord => ({
   // The table keeps these two both set or both NULL (campaign_industry_pair).
   industry: row.industry,
   industrySource: row.industry_source,
+  clientCompanyId: row.client_company_id,
+  clientType: row.client_type,
   externalRef: toExternalRef(row),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -181,7 +196,7 @@ export async function findCampaignByRef(
   )
 }
 
-export interface NewCampaign extends CampaignDealFields {
+export interface NewCampaign extends CampaignDealFields, CampaignClientFields {
   companyId: string
   name: string
   primarySource: string
@@ -211,6 +226,7 @@ export async function insertCampaign(q: Queryable, campaign: NewCampaign): Promi
     ...priceParams(campaign.price),
     ...dealParams(campaign),
     campaign.industry ?? null,
+    ...clientParams(campaign),
   ])
   return toCampaign(required(rows[0], 'insert_campaign'))
 }
@@ -231,6 +247,7 @@ export async function updateCampaign(
     values.status,
     ...priceParams(values.price),
     ...dealParams(values),
+    ...clientParams(values),
   ])
   return toCampaign(required(rows[0], 'update_campaign'))
 }
@@ -239,7 +256,16 @@ export async function updateCampaign(
 const priceParams = (price: Price | null): [string | null, string | null] =>
   price === null ? [null, null] : [String(price.value), price.currency]
 
-/** In the order of insert_campaign.sql and update_campaign.sql (the insert adds the industry after). */
+/** The last two parameters of insert_campaign.sql and update_campaign.sql. */
+const clientParams = (client: CampaignClientFields): [string | null, ClientType | null] => [
+  client.clientCompanyId,
+  client.clientType,
+]
+
+/**
+ * In the order of insert_campaign.sql and update_campaign.sql (the insert adds the industry after,
+ * and both end with clientParams).
+ */
 const dealParams = (deal: CampaignDealFields): unknown[] => [
   deal.amount === null ? null : String(deal.amount.value),
   deal.amount?.currency ?? null,
@@ -260,22 +286,30 @@ export interface LinkSummary {
   entities: number
 }
 
+/** The names behind a campaign's two companies; the client's is null while it has none. */
+interface CompanyNames {
+  company_name: string
+  client_name: string | null
+}
+
 export interface CampaignListItem extends CampaignRecord {
   companyName: string
+  clientName: string | null
   links: LinkSummary[]
 }
 
 export async function listCampaigns(
   q: Queryable,
-  companyId: string | undefined,
+  filter: { companyId?: string | undefined; clientId?: string | undefined } = {},
 ): Promise<CampaignListItem[]> {
-  const rows = await q.query<CampaignRow & { company_name: string; links: LinkSummary[] }>(
+  const rows = await q.query<CampaignRow & CompanyNames & { links: LinkSummary[] }>(
     sql.list_campaigns,
-    [companyId ?? null],
+    [filter.companyId ?? null, filter.clientId ?? null],
   )
   return rows.map((row) => ({
     ...toCampaign(row),
     companyName: row.company_name,
+    clientName: row.client_name,
     links: row.links,
   }))
 }
@@ -308,17 +342,19 @@ export interface CreativeSummary {
 
 export interface CampaignDetail extends CampaignRecord {
   companyName: string
+  clientName: string | null
   creatives: CreativeSummary[]
   links: LinkDetail[]
 }
 
 export async function getCampaign(q: Queryable, id: string): Promise<CampaignDetail | undefined> {
   const rows = await q.query<
-    CampaignRow & { company_name: string; creatives: CreativeSummary[]; links: LinkDetail[] }
+    CampaignRow & CompanyNames & { creatives: CreativeSummary[]; links: LinkDetail[] }
   >(sql.get_campaign, [id])
   return first(rows, (row) => ({
     ...toCampaign(row),
     companyName: row.company_name,
+    clientName: row.client_name,
     creatives: row.creatives,
     links: row.links,
   }))

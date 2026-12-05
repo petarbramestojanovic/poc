@@ -18,7 +18,8 @@ export interface IngestDeps extends CampaignDeps {
   /**
    * Called for every campaign of a delivery that has no industry yet, created, updated or
    * unchanged alike: the industries module classifies it in the background. The push is answered
-   * without waiting for it, and never changes an industry itself.
+   * without waiting for it, and never chooses an industry itself. A campaign whose client changed
+   * comes here too: the setup emptied what the classifier had decided for the previous company.
    */
   classify?: (campaign: { id: string }) => void
 }
@@ -100,6 +101,9 @@ export async function ingestOpportunities(
     }
     try {
       const result = await setUpCampaign(deps, mapped.setup)
+      for (const message of result.warnings) {
+        summary.warnings.push({ record, opportunityId: mapped.opportunityId, message })
+      }
       if (result.created) {
         summary.created += 1
         // The push that creates a campaign is the one that provisions it: never a later one, so
@@ -112,6 +116,7 @@ export async function ingestOpportunities(
       else summary.unchanged += 1
       // Empty until something decided it: a known brand got it in the setup's transaction, the
       // rest is classified behind the answer. A later push tries again while it is still empty.
+      // Empty again when this push changed who the campaign is for (setUpCampaign undid it).
       if (deps.classify && result.campaign.industry === null) {
         deps.classify({ id: result.campaign.id })
         summary.classifying += 1

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   INGEST_FROM,
+  NO_CLIENT_ACCOUNT_IDS,
   languageCodes,
   opportunityDeliverySchema,
   recordsOf,
@@ -473,6 +474,206 @@ describe('what a record says about the deal', () => {
     expect(setup.manager).toBeUndefined()
     expect(warnings).toEqual([expect.stringContaining('no usable Campaign_Manager__c')])
     expect(warnings[0]).not.toContain('Max Muster')
+  })
+})
+
+describe('who the campaign is for', () => {
+  // Client_Type__c, Related_Account__c and the related account's name. The export of 2026-12-03
+  // showed what they hold: an agency deal names the advertiser, a direct deal carries one stand-in
+  // account that names nobody. Every id and name here is made up, but for that stand-in.
+  const BILLED = {
+    name: 'Medien 7 Planung und -Einkauf GmbH',
+    externalRef: { system: 'salesforce', id: '001Aa00000KlMnOpQR' },
+  }
+  const RELATED = '001Bb00000AdVeRtIS'
+  const [PLACEHOLDER] = [...NO_CLIENT_ACCOUNT_IDS]
+
+  it('knows the account Salesforce puts on direct deals', () => {
+    expect(PLACEHOLDER).toBe('001Vj000006tjXKIAY')
+  })
+
+  it('takes the related account of an agency deal as the client, with its name', () => {
+    const { setup, warnings } = setupOf({
+      Client_Type__c: 'Indirect',
+      Related_Account__c: RELATED,
+      Related_Account__Name__c: 'Alpenmilch AG',
+    })
+    expect(setup.company).toEqual(BILLED)
+    expect(setup.client).toEqual({
+      name: 'Alpenmilch AG',
+      externalRef: { system: 'salesforce', id: RELATED },
+    })
+    expect(setup.clientType).toBe('indirect')
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ['nested, as REST JSON has a relationship', { Related_Account__r: { Name: 'Alpenmilch AG' } }],
+    ['flat, as a sheet has it', { 'Related_Account__r.Name': 'Alpenmilch AG' }],
+  ])('reads the name behind the relationship too: %s', (_name, over) => {
+    const { setup } = setupOf({ Client_Type__c: 'Indirect', Related_Account__c: RELATED, ...over })
+    expect(setup.client?.name).toBe('Alpenmilch AG')
+  })
+
+  it('prefers the field to the relationship', () => {
+    const { setup } = setupOf({
+      Related_Account__c: RELATED,
+      Related_Account__Name__c: 'Alpenmilch AG',
+      Related_Account__r: { Name: 'Another name' },
+    })
+    expect(setup.client?.name).toBe('Alpenmilch AG')
+  })
+
+  it('names the related account without a name while Salesforce sends none: the service decides', () => {
+    const { setup, warnings } = setupOf({ Client_Type__c: 'Indirect', Related_Account__c: RELATED })
+    expect(setup.client).toEqual({ externalRef: { system: 'salesforce', id: RELATED } })
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ['the stand-in account', { Related_Account__c: PLACEHOLDER }],
+    [
+      'the stand-in account, whatever it is called',
+      {
+        Related_Account__c: PLACEHOLDER,
+        Related_Account__Name__c: 'Not a client',
+      },
+    ],
+    ['no related account', { Related_Account__c: null }],
+    ['an empty related account', { Related_Account__c: '' }],
+    ['no related account field at all', {}],
+  ])('makes the billed account its own client on a direct deal with %s', (_name, over) => {
+    const { setup, warnings } = setupOf({ Client_Type__c: 'Direct', ...over })
+    expect(setup.client).toEqual(BILLED)
+    expect(setup.clientType).toBe('direct')
+    expect(warnings).toEqual([])
+    expect(JSON.stringify(setup)).not.toContain(PLACEHOLDER)
+    expect(JSON.stringify(setup)).not.toContain('Not a client')
+  })
+
+  it('keeps a real related account as the client of a direct deal', () => {
+    // A subsidiary billed for its parent's campaign, or an agency deal typed Direct.
+    const { setup, warnings } = setupOf({
+      Client_Type__c: 'Direct',
+      Related_Account__c: RELATED,
+      Related_Account__Name__c: 'Alpenmilch AG',
+    })
+    expect(setup.client).toEqual({
+      name: 'Alpenmilch AG',
+      externalRef: { system: 'salesforce', id: RELATED },
+    })
+    expect(setup.clientType).toBe('direct')
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ['the stand-in account', { Related_Account__c: PLACEHOLDER }],
+    ['no related account', { Related_Account__c: null }],
+  ])('never makes an agency the client: an indirect deal with %s states none', (_name, over) => {
+    const { setup, warnings } = setupOf({ Client_Type__c: 'Indirect', ...over })
+    expect(setup).not.toHaveProperty('client')
+    expect(setup.clientType).toBe('indirect')
+    expect(warnings).toEqual([expect.stringContaining('indirect deal without a related account')])
+    expect(JSON.stringify(setup)).not.toContain(PLACEHOLDER)
+  })
+
+  it('states nothing for a record that has none of the fields, and warns about nothing', () => {
+    const { setup, warnings } = setupOf()
+    expect(setup).not.toHaveProperty('client')
+    expect(setup).not.toHaveProperty('clientType')
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ['empty fields', { Client_Type__c: null, Related_Account__c: null }],
+    ['the stand-in account and no type', { Related_Account__c: PLACEHOLDER }],
+  ])('states nothing for %s, and warns about nothing', (_name, over) => {
+    const { setup, warnings } = setupOf(over)
+    expect(setup).not.toHaveProperty('client')
+    expect(setup).not.toHaveProperty('clientType')
+    expect(warnings).toEqual([])
+  })
+
+  it('takes a related account without a type: who the client is does not need it', () => {
+    const { setup, warnings } = setupOf({
+      Related_Account__c: RELATED,
+      Related_Account__Name__c: 'Alpenmilch AG',
+    })
+    expect(setup.client?.externalRef.id).toBe(RELATED)
+    expect(setup).not.toHaveProperty('clientType')
+    expect(warnings).toEqual([])
+  })
+
+  it.each([
+    ['direct', 'direct'],
+    [' Indirect ', 'indirect'],
+    ['DIRECT', 'direct'],
+  ])('reads the type %j', (Client_Type__c, clientType) => {
+    expect(setupOf({ Client_Type__c }).setup.clientType).toBe(clientType)
+  })
+
+  it('leaves out a type it does not know, and still takes the related account', () => {
+    const { setup, warnings } = setupOf({
+      Client_Type__c: 'Reseller of Erika',
+      Related_Account__c: RELATED,
+      Related_Account__Name__c: 'Alpenmilch AG',
+    })
+    expect(setup).not.toHaveProperty('clientType')
+    expect(setup.client?.externalRef.id).toBe(RELATED)
+    expect(warnings).toEqual([expect.stringContaining('Client_Type__c')])
+    expect(warnings[0]).not.toContain('Erika')
+  })
+
+  // A related account that is there and cannot be read says the deal has one: the billed account
+  // must not take its place, not even on a direct deal.
+  it.each<[string, unknown, string]>([
+    ['the 15-character form', '001Bb00000AdVeR', '001Bb00000AdVeR'],
+    ['an opportunity id', '006Bb00000AdVeRtIS', '006Bb00000AdVeRtIS'],
+    ['a name', 'Alpenmilch AG', 'Alpenmilch'],
+    ['a number', 7654321, '7654321'],
+    ['blanks', '   ', '   '],
+  ])('leaves out a related account that is %s and assumes no client', (_name, id, value) => {
+    for (const Client_Type__c of ['Direct', 'Indirect']) {
+      const { setup, warnings } = setupOf({ Client_Type__c, Related_Account__c: id })
+      expect(setup.name).toBe('AT2610 Alpenmilch App Launch')
+      expect(setup).not.toHaveProperty('client')
+      expect(setup.clientType).toBe(Client_Type__c.toLowerCase())
+      expect(warnings).toEqual([expect.stringContaining('Related_Account__c left out')])
+      expect(warnings[0]).not.toContain(value)
+    }
+  })
+
+  it('leaves out a name it cannot use and keeps the related account', () => {
+    const { setup, warnings } = setupOf({
+      Client_Type__c: 'Indirect',
+      Related_Account__c: RELATED,
+      Related_Account__Name__c: 'x'.repeat(201),
+    })
+    expect(setup.client).toEqual({ externalRef: { system: 'salesforce', id: RELATED } })
+    expect(warnings).toEqual([expect.stringContaining('Related_Account__Name__c left out')])
+  })
+
+  it('takes a related account that is the billed account itself', () => {
+    const { setup } = setupOf({
+      Client_Type__c: 'Direct',
+      Related_Account__c: BILLED.externalRef.id,
+      Related_Account__Name__c: 'Its name over there',
+    })
+    expect(setup.client?.externalRef).toEqual(BILLED.externalRef)
+  })
+
+  it('never costs the campaign: every other field is read as before', () => {
+    const plain = setupOf().setup
+    const {
+      client: _client,
+      clientType: _type,
+      ...rest
+    } = setupOf({
+      Client_Type__c: 'Indirect',
+      Related_Account__c: RELATED,
+      Related_Account__Name__c: 'Alpenmilch AG',
+    }).setup
+    expect(rest).toEqual(plain)
   })
 })
 

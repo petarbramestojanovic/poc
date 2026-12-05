@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  CLIENT_TYPES,
   amountSchema,
   campaignSetupSchema,
   creativeTypesSchema,
@@ -15,13 +16,14 @@ import {
 // POST /inbound/salesforce/opportunities (its REST JSON: API field names, an `attributes` block),
 // and how one record becomes a CampaignSetup. Pure: no I/O. Salesforce's field names stop at this
 // file. The fields it sends are those of the tab '2.11.2026' of "All Opportunities - BMS", with the
-// names of the account, the owner and the manager behind their relationships (relatedName).
+// names of the account, the owner and the manager behind their relationships (relatedName), and
+// since 2026-12 the three that say who the client is (clientFields).
 //
 // A record arrives whenever the opportunity is committed or changed. Only campaigns starting on or
 // after INGEST_FROM are taken in; the rest are skipped. One that never arrives again
 // means nothing, so a push only ever creates or updates. Of a record, only the fields in
-// recordSchema and dealFields are read; the rest (Description, StageName, Probability …) is ignored
-// and never stored.
+// recordSchema, dealFields and clientFields are read; the rest (Description, StageName,
+// Probability …) is ignored and never stored.
 
 /** externalRef.system of the campaigns and companies this webhook creates. */
 export const REF_SYSTEM = 'salesforce'
@@ -58,6 +60,8 @@ const salesforceId = (prefix: string, what: string) =>
 
 const opportunityId = salesforceId('006', 'opportunity')
 
+const accountId = salesforceId('001', 'account')
+
 const userId = salesforceId('005', 'user')
 
 /**
@@ -85,7 +89,7 @@ const recordSchema = z
   .looseObject({
     Id: opportunityId,
     Name: z.string().trim().min(1).max(200),
-    AccountId: salesforceId('001', 'account'),
+    AccountId: accountId,
     Account_Name__c: accountName.nullish(),
     CurrencyIsoCode: z.string().trim().nullish(),
     Campaign_Start_Date__c: z.iso.date(),
@@ -143,13 +147,15 @@ export function toCampaignSetup(record: unknown): RecordOutcome {
   if (price.warning !== undefined) warnings.push(price.warning)
 
   const deal = dealFields(opp, warnings)
+  const company = {
+    name: companyNameOf(opp),
+    externalRef: { system: REF_SYSTEM, id: opp.AccountId },
+  }
 
   const setup = campaignSetupSchema.safeParse({
     externalRef: { system: REF_SYSTEM, id: opp.Id },
-    company: {
-      name: companyNameOf(opp),
-      externalRef: { system: REF_SYSTEM, id: opp.AccountId },
-    },
+    company,
+    ...clientFields(opp, company, warnings),
     // The name as sold, market and month prefix included ('AT2610 Alpenmilch App Launch').
     name: opp.Name,
     startsOn: opp.Campaign_Start_Date__c,
@@ -305,6 +311,69 @@ function read<S extends z.ZodType>(
   if (parsed.success) return parsed.data
   warnings.push(`${field} left out: ${describe(parsed.error)}`)
   return undefined
+}
+
+/**
+ * Accounts that stand in Related_Account__c where a deal has no related account: Salesforce fills
+ * the field on direct deals with one account of its own (178 of the 183 direct deals in the export
+ * of 2026-12-03, across 109 billed accounts). It names nobody, so it is read as "no related
+ * account" and never becomes a company.
+ */
+export const NO_CLIENT_ACCOUNT_IDS: ReadonlySet<string> = new Set(['001Vj000006tjXKIAY'])
+
+const clientType = z.string().trim().toLowerCase().pipe(z.enum(CLIENT_TYPES))
+
+/**
+ * Who the campaign is for, from Client_Type__c, Related_Account__c and the related account's name
+ * (Related_Account__Name__c, or the name behind Related_Account__r when that comes instead).
+ *
+ *   a real related account          the client, on a direct deal too (a subsidiary billed for its
+ *                                   parent's campaign). Without a name it is taken only if we know
+ *                                   that account already; the setup service says so in a warning.
+ *   Direct, no related account      the billed account is its own client
+ *   Indirect, no related account    not stated, with a warning: an agency is never the client
+ *   no type, no related account     not stated; a sender that does not know the fields changes nothing
+ *
+ * "No related account" is an empty field or one of NO_CLIENT_ACCOUNT_IDS. A related account that
+ * cannot be read is left out with a warning and nothing is assumed in its place. Like a deal field,
+ * none of this costs the campaign, and what is not stated stays as it is.
+ */
+function clientFields(
+  opp: z.infer<typeof recordSchema>,
+  billed: { name: unknown; externalRef: { system: string; id: string } },
+  warnings: string[],
+): Record<string, unknown> {
+  const type = read('Client_Type__c', opp.Client_Type__c, clientType, warnings)
+  const typed = type === undefined ? {} : { clientType: type }
+
+  const stated = opp.Related_Account__c
+  const related = read('Related_Account__c', stated, accountId, warnings)
+  const name = read(
+    'Related_Account__Name__c',
+    opp.Related_Account__Name__c ?? relatedName(opp, 'Related_Account__r'),
+    accountName,
+    warnings,
+  )
+
+  if (related !== undefined && !NO_CLIENT_ACCOUNT_IDS.has(related)) {
+    return {
+      ...typed,
+      client: {
+        externalRef: { system: REF_SYSTEM, id: related },
+        ...(name === undefined ? {} : { name }),
+      },
+    }
+  }
+  // Sent, and not an account id: already a warning. Who the client is must not be guessed from it.
+  const unreadable =
+    related === undefined && stated !== null && stated !== undefined && stated !== ''
+  if (unreadable) return typed
+
+  if (type === 'direct') return { ...typed, client: billed }
+  if (type === 'indirect') {
+    warnings.push('indirect deal without a related account: the client is left as it is')
+  }
+  return typed
 }
 
 /** Amount in the record's currency. Like the price, what cannot be stored exactly is left out. */

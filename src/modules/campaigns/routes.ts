@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { CampaignNotFoundError } from './errors.ts'
 import { externalRefSchema } from '../../core/external-ref.ts'
 import { INDUSTRY_SOURCES } from '../industries/map.ts'
-import type { SourceSetup } from './input.ts'
+import { CLIENT_TYPES, type SourceSetup } from './input.ts'
 import { PLATFORM_PRESETS, type PresetPlatform } from './presets.ts'
 import * as repo from './repo.ts'
 import {
@@ -49,6 +49,9 @@ const campaignResponse = z.object({
   /** One of GET /industries, or null until classified; industrySource says who set it. */
   industry: z.string().nullable(),
   industrySource: z.enum(INDUSTRY_SOURCES).nullable(),
+  /** The client the campaign is for (a company, GET /companies); null until the CRM says who. */
+  clientCompanyId: z.guid().nullable(),
+  clientType: z.enum(CLIENT_TYPES).nullable(),
   externalRef: externalRefResponse,
   createdAt: z.date(),
   updatedAt: z.date(),
@@ -88,7 +91,8 @@ const creativeSummary = z.object({
 // --- /campaigns -----------------------------------------------------------------------------
 
 const campaignParams = z.object({ id: z.guid() })
-const listQuery = z.strictObject({ companyId: z.guid().optional() })
+/** `companyId` narrows to the campaigns billed to a company, `clientId` to a client's. */
+const listQuery = z.strictObject({ companyId: z.guid().optional(), clientId: z.guid().optional() })
 const platformQuery = z.strictObject({ language: z.string().trim().max(16).default('') })
 /**
  * An id another platform must be told for this campaign (connector capability
@@ -104,6 +108,7 @@ const externalIdView = z.object({
 
 const detailResponse = campaignResponse.extend({
   companyName: z.string(),
+  clientName: z.string().nullable(),
   creatives: z.array(creativeSummary),
   links: z.array(linkDetail),
   externalIds: z.array(externalIdView),
@@ -130,12 +135,16 @@ export const campaignRoutes: FastifyPluginAsync<{ deps: CampaignDeps }> = async 
         querystring: listQuery,
         response: {
           200: z.array(
-            campaignResponse.extend({ companyName: z.string(), links: z.array(linkSummary) }),
+            campaignResponse.extend({
+              companyName: z.string(),
+              clientName: z.string().nullable(),
+              links: z.array(linkSummary),
+            }),
           ),
         },
       },
     },
-    async (request) => repo.listCampaigns(deps.db, request.query.companyId),
+    async (request) => repo.listCampaigns(deps.db, request.query),
   )
 
   app.get<{ Params: z.infer<typeof campaignParams> }>(

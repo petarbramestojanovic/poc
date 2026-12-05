@@ -1,5 +1,6 @@
-// The keyword table: known brands and the industry they belong to, checked against the account
-// name and the campaign name. Pure, no I/O. A hit is written in the transaction that creates the
+// The keyword table: known brands and the industry they belong to, checked against a company name
+// (the campaign's client when it has one, else the billed company) and the campaign name. Pure, no
+// I/O. A hit is written in the transaction that creates the
 // campaign (campaigns/service.ts); no hit leaves the industry to the LLM (./llm.ts).
 //
 // The table, its order and the matching (plain substring, first hit wins) are those of Brame's KPI

@@ -119,6 +119,15 @@ describe('RLS and the reader grants', () => {
       },
     )
 
+    // 0020: who the client is leaves through read functions only, like a company's name.
+    it.each(['client_company_id', 'client_type'])(
+      'never reads app.campaign.%s: the client stays closed',
+      async (column) => {
+        await asAuthenticated()
+        expect(await sqlstateOf(() => sql(`SELECT ${column} FROM app.campaign`))).toBe(DENIED)
+      },
+    )
+
     it('cannot get at them with SELECT * either', async () => {
       await asAuthenticated()
       expect(await sqlstateOf(() => sql('SELECT * FROM app.campaign'))).toBe(DENIED)

@@ -15,8 +15,9 @@ import {
   UnsupportedSourceError,
 } from './errors.ts'
 import * as companies from '../companies/repo.ts'
-import { lockCompany, resolveCompany } from '../companies/service.ts'
+import { lockCompanies, resolveCompany, resolveCompanyByRef } from '../companies/service.ts'
 import { mapIndustry } from '../industries/map.ts'
+import { clearIndustryUnlessManual } from '../industries/repo.ts'
 import type { CampaignSetup, EntitySetup, SourceSetup } from './input.ts'
 import { headlineSource } from './presets.ts'
 import * as repo from './repo.ts'
@@ -35,7 +36,12 @@ import { checkSources } from './validate.ts'
 // always be added, and changed or removed only while that platform has written no analytics for
 // the campaign. The one other thing a person sets is the industry, which the industries module
 // owns (src/modules/industries/): a setup only gives a new campaign of a known brand its industry
-// from the keyword table, and a push never changes it.
+// from the keyword table, and a push never chooses one. A push that changes the company a campaign
+// is classified by (its client, else the billed company) undoes what the classifier decided for
+// the previous one, so the industries module classifies the campaign again; a person's value stays.
+//
+// A setup names the company the campaign is billed to and may name its client, a second company
+// (or the same one). The billed company is fixed for good; the client follows the push.
 //
 // Everything happens in one transaction: either the campaign is fully set up, or nothing changed.
 
@@ -65,7 +71,16 @@ export interface CampaignSetupResult {
   company: companies.CompanyRecord
   campaign: repo.CampaignRecord
   links: LinkResult[]
+  /**
+   * What the setup stated and could not be used, without costing the campaign: today a client that
+   * is not a company yet and came without a name. Field paths only, never a value.
+   */
+  warnings: string[]
 }
+
+/** Why a stated client was left as it was. Names no company: a warning is read by the sender. */
+export const CLIENT_UNRESOLVED =
+  'client left out: that company is not known yet and came without a name'
 
 export async function setUpCampaign(
   deps: CampaignDeps,
@@ -76,8 +91,9 @@ export async function setUpCampaign(
 
   const result = await translatingConflicts(() =>
     deps.db.withTransaction(async (tx) => {
-      // Lock order is always company, then campaign, so two setups can never deadlock.
-      await lockCompany(tx, setup.company)
+      // Lock order is always the companies (in the order of their keys), then the campaign, so
+      // two setups can never deadlock.
+      await lockCompanies(tx, setup.company, setup.client)
       if (setup.externalRef) {
         await tx.xactLock(`campaign-setup:${setup.externalRef.system}:${setup.externalRef.id}`)
       }
@@ -93,13 +109,24 @@ export async function setUpCampaign(
         )
       }
 
-      const pushed = existing ? await applyPush(tx, existing, setup) : undefined
-      const campaign = pushed?.campaign ?? (await createCampaign(tx, company, setup, sources))
+      const client = await resolveClient(tx, setup, company)
+      const warnings = setup.client && !client ? [CLIENT_UNRESOLVED] : []
+
+      const pushed = existing ? await applyPush(tx, existing, setup, client) : undefined
+      const campaign =
+        pushed?.campaign ?? (await createCampaign(tx, company, client, setup, sources))
 
       const links: LinkResult[] = []
       for (const source of sources) links.push(await applySource(tx, campaign.id, source))
 
-      return { created: !existing, updated: pushed?.updated ?? false, company, campaign, links }
+      return {
+        created: !existing,
+        updated: pushed?.updated ?? false,
+        company,
+        campaign,
+        links,
+        warnings,
+      }
     }),
   )
 
@@ -121,9 +148,26 @@ export async function setUpCampaign(
 
 // --- campaign -------------------------------------------------------------------------------
 
+/**
+ * The company a setup names as the client: the billed company itself when it names the same
+ * reference (a direct deal; the billed company's name wins), another company otherwise. Undefined
+ * when the setup names none, or one that cannot be resolved (resolveCompanyByRef).
+ */
+async function resolveClient(
+  tx: Tx,
+  setup: CampaignSetup,
+  company: companies.CompanyRecord,
+): Promise<companies.CompanyRecord | undefined> {
+  if (!setup.client) return undefined
+  const { system, id } = setup.client.externalRef
+  if (company.externalRef?.system === system && company.externalRef.id === id) return company
+  return resolveCompanyByRef(tx, setup.client)
+}
+
 async function createCampaign(
   tx: Tx,
   company: { id: string; name: string },
+  client: { id: string; name: string } | undefined,
   setup: CampaignSetup,
   sources: readonly SourceSetup[],
 ): Promise<repo.CampaignRecord> {
@@ -151,10 +195,13 @@ async function createCampaign(
     ownerName: setup.ownerName ?? null,
     manager: nextManager(null, setup.manager),
     externalModifiedAt: setup.externalModifiedAt ?? null,
+    clientCompanyId: client?.id ?? null,
+    clientType: setup.clientType ?? null,
     externalRef: setup.externalRef,
-    // A known brand gets its industry in this transaction. Anything else stays empty for the
-    // industries module to classify after the push is answered; a push never changes it.
-    industry: mapIndustry(company.name, setup.name),
+    // A known brand gets its industry in this transaction, by the client's name when the campaign
+    // has one (the billed company is often an agency). Anything else stays empty for the industries
+    // module to classify after the push is answered; a push never changes it.
+    industry: mapIndustry((client ?? company).name, setup.name),
   })
 }
 
@@ -166,6 +213,7 @@ async function applyPush(
   tx: Tx,
   current: repo.CampaignRecord,
   setup: CampaignSetup,
+  client: { id: string } | undefined,
 ): Promise<{ campaign: repo.CampaignRecord; updated: boolean }> {
   const next: repo.CampaignValues = {
     name: setup.name,
@@ -183,13 +231,30 @@ async function applyPush(
     ownerName: setup.ownerName ?? current.ownerName,
     manager: nextManager(current.manager, setup.manager),
     externalModifiedAt: setup.externalModifiedAt ?? current.externalModifiedAt,
+    // The client follows the push; one it does not state, or cannot resolve, stays.
+    clientCompanyId: client?.id ?? current.clientCompanyId,
+    clientType: setup.clientType ?? current.clientType,
   }
   const unchanged = (Object.keys(next) as (keyof repo.CampaignValues)[]).every(
     (key) => JSON.stringify(next[key]) === JSON.stringify(current[key]),
   )
   if (unchanged) return { campaign: current, updated: false }
   if (next.primarySource !== current.primarySource) await assertSourceExists(tx, next.primarySource)
-  return { campaign: await repo.updateCampaign(tx, current.id, next), updated: true }
+  const campaign = await repo.updateCampaign(tx, current.id, next)
+
+  // The industry was decided by the name of the company the campaign was for. Under another one,
+  // what the keyword table or the LLM said no longer holds: it is undone here, and the caller hands
+  // the campaign to classification like any campaign without an industry. A direct deal that only
+  // now names its billed company as its client is classified by the same company as before.
+  const classifiedBy = (of: repo.CampaignClientFields): string =>
+    of.clientCompanyId ?? current.companyId
+  if (
+    classifiedBy(next) !== classifiedBy(current) &&
+    (await clearIndustryUnlessManual(tx, current.id))
+  ) {
+    return { campaign: { ...campaign, industry: null, industrySource: null }, updated: true }
+  }
+  return { campaign, updated: true }
 }
 
 /**
