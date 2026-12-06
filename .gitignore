@@ -17,5 +17,10 @@ supabase/snippets/
 docs/
 dev/
 
+# agent tooling on the maintainer's machine: installed skills and their lock file
+.agents/
+.claude/
+skills-lock.json
+
 *.log
 .DS_Store
