@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { at } from '../helpers.ts'
 import { sqlstateOf, useTransactionalClient } from './db.ts'
 
-// Migrations 0017, 0018 and 0021: the two functions the frontend lists campaigns with. They are
+// Migrations 0017, 0018, 0021 and 0023: the two functions the frontend lists campaigns with. They are
 // SECURITY DEFINER, because a reader has no grant on app.company and gets a company's name here and
 // nowhere else. Since 0018 a row also carries the campaign's numbers (from its primary source only),
 // its delivery against the planned impressions, and the deal's country and owner; since 0021 the
-// client the campaign is for, as columns, filters, sort and search.
+// client the campaign is for, as columns, filters, sort and search; since 0023 the list can be cut
+// to the campaigns that ended before a day the caller names.
 //
 // Every test runs in a transaction that is rolled back. It first removes the campaigns that are
 // there, so the fixture below is the whole list: `total`, the defaults and the empty answer are
@@ -20,7 +21,35 @@ import { sqlstateOf, useTransactionalClient } from './db.ts'
 const DENIED = '42501' // insufficient_privilege
 
 const LIST_SIGNATURE =
-  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[])'
+  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[],date)'
+/** What list_campaigns was before each migration that gave it arguments: 0017's, 0018's, 0021's. */
+const FORMER_LIST_SIGNATURES = [
+  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer)',
+  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[])',
+  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[])',
+]
+/** The argument names, in order: the frontend calls by name, so each one is a contract. */
+const LIST_ARGUMENTS = [
+  'p_search',
+  'p_status',
+  'p_company_ids',
+  'p_industries',
+  'p_managers',
+  'p_sources',
+  'p_flight_from',
+  'p_flight_to',
+  'p_sort',
+  'p_sort_desc',
+  'p_limit',
+  'p_offset',
+  'p_from',
+  'p_to',
+  'p_countries',
+  'p_owners',
+  'p_client_ids',
+  'p_client_types',
+  'p_ended_before',
+]
 const OPTIONS_SIGNATURE = 'analytics.list_campaign_filter_options()'
 
 const uuid = (n: number): string =>
@@ -120,9 +149,10 @@ type ListArgs = Partial<{
   p_owners: string[] | null
   p_client_ids: string[] | null
   p_client_types: string[] | null
+  p_ended_before: string | null
 }>
 
-describe('the campaign list functions (0017, 0018, 0021)', () => {
+describe('the campaign list functions (0017, 0018, 0021, 0023)', () => {
   const { sql } = useTransactionalClient()
 
   const asReader = () => sql('SET LOCAL ROLE authenticated')
@@ -273,6 +303,23 @@ describe('the campaign list functions (0017, 0018, 0021)', () => {
       )
       expect(row?.n).toBe(2)
     })
+
+    it.each(FORMER_LIST_SIGNATURES)('has dropped the former %s', async (signature) => {
+      const [row] = await sql<{ gone: boolean }>(`SELECT to_regprocedure($1) IS NULL AS gone`, [
+        signature,
+      ])
+      expect(row?.gone).toBe(true)
+    })
+
+    it('keeps every argument’s name and place, each with a default, the newest last', async () => {
+      const [row] = await sql<{ names: string[]; arguments: number; defaults: number }>(
+        `SELECT proargnames AS names, pronargs::int AS arguments, pronargdefaults::int AS defaults
+           FROM pg_proc WHERE oid = $1::regprocedure`,
+        [LIST_SIGNATURE],
+      )
+      expect(row).toEqual({ names: LIST_ARGUMENTS, arguments: 19, defaults: 19 })
+      expect(LIST_ARGUMENTS.at(-1)).toBe('p_ended_before')
+    })
   })
 
   describe('a row', () => {
@@ -419,6 +466,13 @@ describe('the campaign list functions (0017, 0018, 0021)', () => {
         p_sort_desc: null,
         p_limit: null,
         p_offset: null,
+        p_from: null,
+        p_to: null,
+        p_countries: null,
+        p_owners: null,
+        p_client_ids: null,
+        p_client_types: null,
+        p_ended_before: null,
       })
       expect(page.total).toBe(13)
       expect(page.rows).toHaveLength(10)
@@ -1675,6 +1729,266 @@ describe('the campaign list functions (0017, 0018, 0021)', () => {
       expect(await sqlstateOf(() => sql('SELECT client_company_id FROM app.campaign'))).toBe(DENIED)
       expect(await sqlstateOf(() => sql('SELECT client_type FROM app.campaign'))).toBe(DENIED)
       expect(await sqlstateOf(() => sql('SELECT name FROM app.company'))).toBe(DENIED)
+    })
+  })
+
+  // 0023. The frontend's Flight filter: "Ended" sends the viewer's own today as p_ended_before.
+  //   C1  1–31 Mar          active
+  //   C2  from 1 Jun, open  draft
+  //   C3  1–30 Sep          archived
+  //   C4  no dates          active
+  //   C5  until 15 Apr      active    (start unknown)
+  describe('ended (0023)', () => {
+    describe('the edge', () => {
+      it.each<[string, string, string[]]>([
+        ['the day after a campaign’s last day: it ended the day before', '2026-04-01', [C1]],
+        ['a campaign’s last day itself: it has not ended yet', '2026-03-31', []],
+        ['a day inside a flight', '2026-03-15', []],
+        ['the last day of the next one to end', '2026-04-15', [C1]],
+        ['the day after that', '2026-04-16', [C1, C5]],
+        ['a day before every end', '2026-01-01', []],
+        ['a day after every end', '2026-10-01', [C1, C3, C5]],
+      ])('on %s', async (_what, day, expected) => {
+        expect(await idSet({ p_ended_before: day })).toEqual(expected)
+      })
+
+      it('goes by the end date alone: an unknown start does not keep a campaign out', async () => {
+        expect(await idSet({ p_ended_before: '2026-04-16' })).toContain(C5)
+      })
+    })
+
+    describe('a campaign without an end date', () => {
+      // C2 has a start and no end; C4 has no dates at all.
+      it.each([['2026-12-06'], ['2100-01-01'], ['9999-12-31'], ['infinity']])(
+        'has not ended before %s',
+        async (day) => {
+          expect(await idSet({ p_ended_before: day })).toEqual([C1, C3, C5])
+        },
+      )
+
+      it('is out whether it has a start or no dates at all, and in again without the filter', async () => {
+        const ended = await idSet({ p_ended_before: '2100-01-01' })
+        expect(ended).not.toContain(C2)
+        expect(ended).not.toContain(C4)
+        expect(await idSet()).toEqual([C1, C2, C3, C4, C5])
+      })
+
+      it('is in as soon as it gets an end before the day', async () => {
+        await asService()
+        await sql(`UPDATE app.campaign SET ends_on = '2026-06-30' WHERE id = $1`, [C2])
+        await sql(`UPDATE app.campaign SET ends_on = '2026-07-01' WHERE id = $1`, [C4])
+        await asReader()
+        expect(await idSet({ p_ended_before: '2026-07-01' })).toEqual([C1, C2, C5])
+      })
+    })
+
+    describe('status', () => {
+      it('plays no part: an archived campaign that ended is ended', async () => {
+        expect(await idSet({ p_ended_before: '2026-10-01' })).toContain(C3)
+      })
+
+      it('is p_status’s to filter', async () => {
+        expect(await idSet({ p_ended_before: '2026-10-01', p_status: 'active' })).toEqual([C1, C5])
+        expect(await idSet({ p_ended_before: '2026-10-01', p_status: 'archived' })).toEqual([C3])
+        expect(await idSet({ p_ended_before: '2026-10-01', p_status: 'draft' })).toEqual([])
+      })
+
+      it('never makes an active campaign ended, nor an ended one live', async () => {
+        await asService()
+        await sql(`UPDATE app.campaign SET status = 'archived' WHERE id = $1`, [C2])
+        await sql(`UPDATE app.campaign SET status = 'draft' WHERE id = $1`, [C1])
+        await asReader()
+        // C2 is archived and has no end; C1 is a draft that ended.
+        expect(await idSet({ p_ended_before: '2026-10-01' })).toEqual([C1, C3, C5])
+      })
+    })
+
+    describe('null', () => {
+      it('is no filter: the list as it was', async () => {
+        expect(await list({ p_ended_before: null })).toEqual(await list())
+        expect((await list({ p_ended_before: null })).total).toBe(5)
+        expect(await ids({ p_ended_before: null, p_sort: 'name' })).toEqual(
+          await ids({ p_sort: 'name' }),
+        )
+      })
+
+      it('leaves the flight window as it was', async () => {
+        const window: ListArgs = { p_flight_from: '2026-03-31', p_flight_to: '2026-06-01' }
+        expect(await idSet({ ...window, p_ended_before: null })).toEqual([C1, C2])
+        expect(await list({ ...window, p_ended_before: null })).toEqual(await list(window))
+      })
+    })
+
+    describe('with the flight window', () => {
+      it.each<[string, ListArgs, string[], string[]]>([
+        [
+          'a period: ended before the day and in flight during the period',
+          { p_flight_from: '2026-03-15', p_flight_to: '2026-04-30' },
+          [C1],
+          [C1],
+        ],
+        [
+          'an open period: the campaign still running matches the window, and has not ended',
+          { p_flight_from: '2026-04-01' },
+          [C2, C3, C5],
+          [C3, C5],
+        ],
+        [
+          'a period that ends before a campaign starts',
+          { p_flight_from: '2026-01-01', p_flight_to: '2026-08-31' },
+          [C1, C2],
+          [C1],
+        ],
+        [
+          'a period after every end: nothing ended is in it',
+          { p_flight_from: '2026-10-01', p_flight_to: '2026-12-31' },
+          [C2],
+          [],
+        ],
+      ])('combines by AND with %s', async (_what, window, inWindow, ended) => {
+        expect(await idSet(window)).toEqual(inWindow)
+        expect(await idSet({ ...window, p_ended_before: '2026-12-06' })).toEqual(ended)
+      })
+
+      it('gives nothing for "running on the day" and "ended before it" at once', async () => {
+        for (const day of ['2026-03-31', '2026-04-15', '2026-09-30', '2026-12-06']) {
+          expect(await list({ p_flight_from: day, p_ended_before: day })).toEqual({
+            total: 0,
+            rows: [],
+          })
+        }
+      })
+
+      it('keeps the window’s own rule: an unknown start is not on or before its end', async () => {
+        // C5 ended on 15 Apr, but its start is unknown.
+        expect(
+          await idSet({ p_ended_before: '2026-12-06', p_flight_from: '2026-04-01' }),
+        ).toContain(C5)
+        expect(
+          await idSet({ p_ended_before: '2026-12-06', p_flight_to: '2100-01-01' }),
+        ).not.toContain(C5)
+      })
+    })
+
+    describe('with the other filters, the search, the sort and the page', () => {
+      it('combines by AND', async () => {
+        const ended = { p_ended_before: '2026-10-01' }
+        expect(await idSet({ ...ended, p_company_ids: [ALPHA] })).toEqual([C1, C5])
+        expect(await idSet({ ...ended, p_sources: ['nexd'] })).toEqual([C1, C3])
+        expect(await idSet({ ...ended, p_industries: ['Retail'] })).toEqual([C1])
+        expect(await idSet({ ...ended, p_search: 'beta' })).toEqual([C3])
+        expect(await list({ ...ended, p_managers: ['jonas Frei'] })).toEqual({ total: 0, rows: [] })
+      })
+
+      it('counts what ended, not what is on the page: `total` follows the filter', async () => {
+        expect((await list({ p_ended_before: '2026-10-01' })).total).toBe(3)
+        expect((await list({ p_ended_before: '2026-04-16' })).total).toBe(2)
+        expect((await list({ p_ended_before: '2026-03-31' })).total).toBe(0)
+
+        const page = await list({ p_ended_before: '2026-10-01', p_limit: 1 })
+        expect(page.total).toBe(3)
+        expect(page.rows).toHaveLength(1)
+        const past = await list({ p_ended_before: '2026-10-01', p_offset: 3 })
+        expect(past).toEqual({ total: 3, rows: [] })
+        expect(
+          (await list({ p_ended_before: '2026-10-01', p_status: 'active', p_limit: 1 })).total,
+        ).toBe(2)
+      })
+
+      it('sorts and pages the ended ones only', async () => {
+        const ended = { p_ended_before: '2026-10-01' }
+        expect(await ids({ ...ended, p_sort: 'ends_on' })).toEqual([C1, C5, C3])
+        expect(await ids({ ...ended, p_sort: 'ends_on', p_sort_desc: true })).toEqual([C3, C5, C1])
+        expect(await ids(ended)).toEqual([C5, C3, C1])
+        expect([
+          ...(await ids({ ...ended, p_sort: 'ends_on', p_limit: 2 })),
+          ...(await ids({ ...ended, p_sort: 'ends_on', p_limit: 2, p_offset: 2 })),
+        ]).toEqual([C1, C5, C3])
+      })
+    })
+
+    describe('the numbers', () => {
+      beforeEach(async () => {
+        await asService()
+        await sql(`UPDATE app.campaign SET amount = 100, amount_currency = 'CHF' WHERE id = $1`, [
+          C1,
+        ])
+        await sql(
+          `INSERT INTO analytics.advanced_analytics
+             (campaign_id, source, language, campaign_tag, events_date,
+              impressions, in_view, game_started, data_source)
+           VALUES
+             ($1, 'nexd', 'de', '', '2026-03-01', 1000, 900, 50, 'sync'),
+             ($1, 'nexd', 'de', '', '2026-03-31',  500, 450, 10, 'sync'),
+             ($2, 'nexd', 'de', '', '2026-09-30',  300, 200,  5, 'sync'),
+             ($3, 'zeus', 'de', '', '2026-04-15',  700, NULL, 7, 'sync'),
+             ($4, 'zeus', 'de', '', '2026-06-01', 4000, 4000, 400, 'sync')`,
+          [C1, C3, C5, C2],
+        )
+        await asReader()
+      })
+
+      it('are a campaign’s own, the same with the filter as without it', async () => {
+        const all = (await list({ p_limit: 100 })).rows
+        const ended = (await list({ p_limit: 100, p_ended_before: '2026-10-01' })).rows
+        expect(ended.map((row) => row.id).sort()).toEqual([C1, C3, C5])
+        for (const row of ended) expect(row).toEqual(all.find((other) => other.id === row.id))
+        expect(ended.find((row) => row.id === C1)).toMatchObject({
+          impressions: 1500,
+          viewable_impressions: 1350,
+          engagements: 60,
+          planned_impressions: 8000,
+          delivered_impressions: 1500,
+          delivery: 0.1875,
+        })
+      })
+
+      it('never cuts the days counted: the day is about the campaign, p_from and p_to about the numbers', async () => {
+        // C1's last day, 31 Mar, is counted although the campaign "ended before 1 Apr"; a day
+        // long before the rows changes which campaigns match and no number.
+        const row = at((await list({ p_ended_before: '2026-04-01' })).rows)
+        expect(row).toMatchObject({ id: C1, impressions: 1500, delivered_impressions: 1500 })
+        const windowed = at(
+          (await list({ p_ended_before: '2026-04-01', p_from: '2026-03-31', p_to: '2026-03-31' }))
+            .rows,
+        )
+        expect(windowed).toMatchObject({ id: C1, impressions: 500, delivered_impressions: 1500 })
+      })
+
+      it('sorts by a number among the ended ones, and still counts them all', async () => {
+        const ended = { p_ended_before: '2026-10-01', p_sort: 'impressions' }
+        expect(await ids(ended)).toEqual([C3, C5, C1])
+        expect(await ids({ ...ended, p_sort_desc: true })).toEqual([C1, C5, C3])
+        const page = await list({ ...ended, p_sort_desc: true, p_limit: 1, p_offset: 1 })
+        expect(page.total).toBe(3)
+        expect(page.rows.map((row) => row.id)).toEqual([C5])
+      })
+    })
+
+    describe('the day', () => {
+      it('is the caller’s, whatever the database’s clock and timezone say', async () => {
+        const before = await idSet({ p_ended_before: '2026-04-01' })
+        for (const zone of ['Pacific/Kiritimati', 'Etc/GMT+12', 'UTC']) {
+          await sql(`SET LOCAL TIME ZONE '${zone}'`)
+          expect(await idSet({ p_ended_before: '2026-04-01' })).toEqual(before)
+          expect(await idSet({ p_ended_before: '2026-03-31' })).toEqual([])
+        }
+      })
+
+      it.each([
+        ['SQL', "2026-10-01' OR '1'='1", '22007'],
+        ['a word', 'today or never', '22007'],
+        ['a day no month has', '2026-02-31', '22008'],
+      ])('is data: %s in its place is refused, never run', async (_what, value, sqlstate) => {
+        expect(await sqlstateOf(() => list({ p_ended_before: value }))).toBe(sqlstate)
+        expect((await list()).total).toBe(5)
+      })
+    })
+
+    it('hands a reader nothing new: a row has the keys it had', async () => {
+      const row = at((await list({ p_ended_before: '2026-04-01' })).rows)
+      expect(Object.keys(row).sort()).toEqual(ROW_KEYS)
+      expect(row).toMatchObject({ id: C1, ends_on: '2026-03-31' })
     })
   })
 })
