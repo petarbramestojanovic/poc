@@ -592,13 +592,16 @@ describe('the clients list and the benchmarks (0022)', () => {
       },
     )
 
+    // benchmark_mechanics and its helper benchmark_creatives are 0025's, and listed in
+    // benchmark-mechanics.test.ts. Any other benchmark_ function must be in a list above.
     it('lists every function this migration added to the schema: none is left ungranted by accident', async () => {
       await asService()
       const rows = await sql<{ signature: string }>(
         `SELECT p.oid::regprocedure::text AS signature
            FROM pg_proc p
           WHERE p.pronamespace = 'analytics'::regnamespace
-            AND (p.proname LIKE 'benchmark\\_%' OR p.proname IN ('list_clients', 'client_industries'))`,
+            AND (p.proname LIKE 'benchmark\\_%' OR p.proname IN ('list_clients', 'client_industries'))
+            AND p.proname NOT IN ('benchmark_mechanics', 'benchmark_creatives')`,
       )
       expect(rows.map((row) => row.signature).sort()).toEqual(
         [...PUBLIC_FUNCTIONS, ...PRIVATE_FUNCTIONS].sort(),
