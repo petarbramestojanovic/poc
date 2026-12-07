@@ -157,6 +157,9 @@ export async function provisionCampaign(
           .flatMap((link) =>
             link.entities.map((e) => ({ level: e.level as EntityLevel, externalId: e.externalId })),
           ),
+        // Who the campaign is for, for a platform that can label it. The job passes it on and
+        // decides nothing about it.
+        clientName: detail.clientName,
       })
       resourcesAdded += await repo.insertResources(
         deps.db,

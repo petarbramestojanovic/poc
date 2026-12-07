@@ -319,6 +319,11 @@ export interface ProvisionCampaignInput {
    * campaign-level id here, never created a second time.
    */
   linked?: readonly { level: EntityLevel; externalId: string }[]
+  /**
+   * The name of the company the campaign is for (its client), when one is known. A platform that
+   * can label its campaign does so with it; null or absent = not known, and nothing is labelled.
+   */
+  clientName?: string | null
 }
 
 export interface ProvisionCreativeInput {

@@ -41,9 +41,12 @@ interface Call {
 /** A platform that creates what it is asked, remembers every call, and can fail on one creative. */
 function scriptedPlatform(failOn?: string) {
   const calls: Call[] = []
+  /** The client name each campaign step was handed. */
+  const clients: (string | null | undefined)[] = []
   const provisioner: Provisioner = {
     async provisionCampaign(ctx, input: ProvisionCampaignInput) {
       calls.push({ step: 'campaign', existing: input.existing.length })
+      clients.push(input.clientName)
       if (input.existing.some((r) => r.kind === 'campaign')) return { resources: [], warnings: [] }
       // What a real connector does after each answer; this one is too big to keep whole.
       await ctx.capture?.({
@@ -74,7 +77,7 @@ function scriptedPlatform(failOn?: string) {
       }
     },
   }
-  return { calls, provisioner }
+  return { calls, clients, provisioner }
 }
 
 const neverCalled: HttpClient = {
@@ -330,6 +333,26 @@ describe('provisioning a campaign', () => {
 
     expect(again.sources).toEqual([{ source: 'nexd', resourcesAdded: 0, entitiesAdded: 0 }])
     expect((await stored(campaignId)).map((e) => e.external_id)).toHaveLength(5)
+  })
+
+  it('hands every campaign step the client the campaign has then: none, then the one a later push named', async () => {
+    const { clients, provisioner } = scriptedPlatform()
+    const { campaigns, provisioning } = deps(provisioner)
+    const campaignId = await campaignFromCrm(campaigns)
+
+    await provisionCampaign(provisioning, campaignId, 'crm')
+    // The billed company is not the client: an agency's name would label nothing useful.
+    expect(clients).toEqual([null])
+
+    await campaignFromCrm(campaigns, {
+      clientType: 'indirect',
+      client: {
+        externalRef: { system: 'salesforce', id: 'it_prov_client' },
+        name: 'IT Prov Client',
+      },
+    })
+    await provisionCampaign(provisioning, campaignId, 'manual')
+    expect(clients).toEqual([null, 'IT Prov Client'])
   })
 
   it('refuses a second run while one is running', async () => {
