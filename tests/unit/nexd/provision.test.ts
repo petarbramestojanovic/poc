@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DeadlineExceededError,
   HttpError,
+  NetworkError,
+  ResponseBodyError,
+  ResponseTooLargeError,
+  RetryBudgetExhaustedError,
   type HttpClient,
   type HttpRequest,
   type HttpResponse,
@@ -53,7 +58,14 @@ interface Seen {
  * live after `livePolls` + 1 looks at the live list; `alreadyLive` = published in an earlier run.
  */
 function fakeNexd(
-  over: { importPolls?: number; livePolls?: number; wrapped?: boolean; alreadyLive?: boolean } = {},
+  over: {
+    importPolls?: number
+    livePolls?: number
+    wrapped?: boolean
+    alreadyLive?: boolean
+    /** What the campaign nxCamp carries already; null = NEXD answers without the field. */
+    keywords?: string[] | null
+  } = {},
 ) {
   const seen: Seen[] = []
   let importPolls = over.importPolls ?? 2
@@ -70,8 +82,24 @@ function fakeNexd(
       text: JSON.stringify(value),
       json: () => value,
     })
-    if (req.method === 'POST' && path === '/v2/campaigns')
-      return json(wrap({ campaign_id: 'nxCamp' }))
+    if (req.method === 'POST' && path === '/v2/campaigns') {
+      // The campaign as created, with the keywords it was sent.
+      const sent = (req.body as { keywords?: string[] }).keywords
+      return json(wrap({ campaign_id: 'nxCamp', keywords: sent ?? [] }))
+    }
+    if (req.method === 'GET' && path === '/v2/campaigns/nxCamp') {
+      return json(
+        wrap({
+          campaign_id: 'nxCamp',
+          name: 'DE2611 Tchibo Winter',
+          ...(over.keywords === null ? {} : { keywords: over.keywords ?? [] }),
+        }),
+      )
+    }
+    if (req.method === 'PUT' && path === '/v2/campaigns/nxCamp') {
+      const sent = (req.body as { keywords?: string[] }).keywords
+      return json(wrap({ campaign_id: 'nxCamp', keywords: sent ?? [] }))
+    }
     if (req.method === 'POST' && path === '/v2/import/async') {
       return json(wrap([{ creative_id: 'nxCr1', status: 71 }]))
     }
@@ -314,6 +342,343 @@ describe('NEXD provisioning', () => {
     })
     expect(step.resources).toEqual([{ kind: NEXD_RESOURCE.campaign, externalId: 'nxExisting' }])
     expect(fake.seen).toEqual([]) // nothing asked of NEXD
+  })
+
+  describe('the client as a keyword', () => {
+    const ours = [resource(NEXD_RESOURCE.campaign, 'nxCamp')]
+    const calls = (fake: ReturnType<typeof fakeNexd>) =>
+      fake.seen.map((s) => `${s.method} ${s.path}`)
+
+    it('creates the campaign with the client name as its keyword', async () => {
+      const fake = fakeNexd()
+      const ctx = context(fake)
+      const step = await provisioner().provisionCampaign(ctx, {
+        campaign: CAMPAIGN,
+        existing: [],
+        clientName: '  Tchibo GmbH & Co. KG ',
+      })
+      expect(step.warnings).toEqual([])
+      // The run record keeps how many keywords went out and came back, never which.
+      expect(ctx.captures).toHaveLength(1)
+      expect(at(ctx.captures).request).toMatchObject({
+        body: { name: 'DE2611 Tchibo Winter', folder_id: 'folder-1', keywords: '<keywords: 1>' },
+      })
+      expect(at(ctx.captures).response).toEqual({
+        result: { campaign_id: 'nxCamp', keywords: '<keywords: 1>' },
+      })
+      expect(JSON.stringify(ctx.captures)).not.toContain('GmbH')
+      expect(fake.seen).toEqual([
+        {
+          client: 'http',
+          method: 'POST',
+          path: '/v2/campaigns',
+          body: {
+            name: 'DE2611 Tchibo Winter',
+            folder_id: 'folder-1',
+            keywords: ['Tchibo GmbH & Co. KG'],
+          },
+        },
+      ])
+    })
+
+    it.each([null, undefined, '', '   '])(
+      'sends no keywords at all for a client that is not known (%j)',
+      async (clientName) => {
+        const fake = fakeNexd()
+        await provisioner().provisionCampaign(context(fake), {
+          campaign: CAMPAIGN,
+          existing: [],
+          ...(clientName === undefined ? {} : { clientName }),
+        })
+        expect(at(fake.seen).body).toEqual({ name: 'DE2611 Tchibo Winter', folder_id: 'folder-1' })
+      },
+    )
+
+    it('adds the keyword on a later run, beside the ones the campaign has', async () => {
+      const fake = fakeNexd({ keywords: ['Q4', 'retail'] })
+      const ctx = context(fake)
+      const step = await provisioner().provisionCampaign(ctx, {
+        campaign: CAMPAIGN,
+        existing: ours,
+        clientName: 'Tchibo',
+      })
+      expect(step).toEqual({ resources: [], warnings: [] })
+      expect(calls(fake)).toEqual(['GET /v2/campaigns/nxCamp', 'PUT /v2/campaigns/nxCamp'])
+      // Keywords alone: NEXD keeps the name and the folder of a campaign it is not sent.
+      expect(at(fake.seen, 1).body).toEqual({ keywords: ['Q4', 'retail', 'Tchibo'] })
+      expect(ctx.captures).toHaveLength(2)
+      expect(JSON.stringify(ctx.captures)).not.toContain('sk-secret')
+      // Neither the client nor a keyword a person typed enters the run record: counts only.
+      expect(
+        ctx.captures.map((c) => (c.response as { result: { keywords: unknown } }).result),
+      ).toEqual([
+        { campaign_id: 'nxCamp', name: 'DE2611 Tchibo Winter', keywords: '<keywords: 2>' },
+        { campaign_id: 'nxCamp', keywords: '<keywords: 3>' },
+      ])
+      expect(at(ctx.captures, 1).request).toMatchObject({ body: { keywords: '<keywords: 3>' } })
+      const kept = JSON.stringify(ctx.captures)
+      for (const word of ['Tchibo"', 'Q4', 'retail']) expect(kept).not.toContain(word)
+    })
+
+    it('writes nothing when the campaign has the keyword already, whatever its case', async () => {
+      const fake = fakeNexd({ keywords: ['retail', ' TCHIBO '] })
+      const step = await provisioner().provisionCampaign(context(fake), {
+        campaign: CAMPAIGN,
+        existing: ours,
+        clientName: 'Tchibo',
+      })
+      expect(step).toEqual({ resources: [], warnings: [] })
+      expect(calls(fake)).toEqual(['GET /v2/campaigns/nxCamp'])
+    })
+
+    it('writes nothing when NEXD answers the campaign without its keywords', async () => {
+      const fake = fakeNexd({ keywords: null })
+      const step = await provisioner().provisionCampaign(context(fake), {
+        campaign: CAMPAIGN,
+        existing: ours,
+        clientName: 'Tchibo',
+      })
+      // Not read as "none": writing ['Tchibo'] would replace keywords we could not see.
+      expect(calls(fake)).toEqual(['GET /v2/campaigns/nxCamp'])
+      expect(step.warnings).toEqual([
+        'NEXD answered the keywords of campaign nxCamp in a shape we do not read; its keywords are unchanged',
+      ])
+    })
+
+    it('asks NEXD nothing on a later run while no client is known', async () => {
+      const fake = fakeNexd()
+      await provisioner().provisionCampaign(context(fake), {
+        campaign: CAMPAIGN,
+        existing: ours,
+        clientName: null,
+      })
+      expect(fake.seen).toEqual([])
+    })
+
+    it('never labels a campaign a person made: not when adopting it, not on a later run', async () => {
+      const fake = fakeNexd()
+      const linked = [{ level: 'campaign' as const, externalId: 'nxCamp' }]
+      const adopting = await provisioner().provisionCampaign(context(fake), {
+        campaign: CAMPAIGN,
+        existing: [],
+        linked,
+        clientName: 'Tchibo',
+      })
+      expect(adopting.resources).toEqual([{ kind: NEXD_RESOURCE.campaign, externalId: 'nxCamp' }])
+      const later = await provisioner().provisionCampaign(context(fake), {
+        campaign: CAMPAIGN,
+        existing: ours,
+        linked,
+        clientName: 'Tchibo',
+      })
+      expect(later).toEqual({ resources: [], warnings: [] })
+      expect(fake.seen).toEqual([])
+    })
+
+    it.each([
+      ['the read', 'GET', 404],
+      ['the write', 'PUT', 403],
+    ])(
+      'keeps going when NEXD refuses %s: a warning without the name',
+      async (_what, method, status) => {
+        const fake = fakeNexd()
+        const refusing: HttpClient = {
+          request: (req) =>
+            req.method === method
+              ? Promise.reject(new HttpError(status, req.url, ''))
+              : fake.http.request(req),
+        }
+        const step = await provisioner().provisionCampaign(
+          { ...context(fake), http: refusing },
+          { campaign: CAMPAIGN, existing: ours, clientName: 'Tchibo' },
+        )
+        expect(step).toEqual({
+          resources: [],
+          warnings: [
+            `NEXD refused to label campaign nxCamp with its client (HTTP ${status}); its keywords are unchanged`,
+          ],
+        })
+      },
+    )
+
+    it('keeps going when the keywords come in a shape it does not read, and writes nothing', async () => {
+      const fake = fakeNexd()
+      const odd: HttpClient = {
+        request: (req) =>
+          req.method === 'GET'
+            ? Promise.resolve({
+                status: 200,
+                headers: new Headers(),
+                text: '{"result":{"keywords":"Q4, retail"}}',
+                json: () => ({ result: { keywords: 'Q4, retail' } }),
+              })
+            : fake.http.request(req),
+      }
+      const step = await provisioner().provisionCampaign(
+        { ...context(fake), http: odd },
+        { campaign: CAMPAIGN, existing: ours, clientName: 'Tchibo' },
+      )
+      expect(step.warnings).toEqual([
+        'NEXD answered the keywords of campaign nxCamp in a shape we do not read; its keywords are unchanged',
+      ])
+      expect(fake.seen).toEqual([]) // no PUT: a list we cannot read is not overwritten
+    })
+
+    it.each([
+      ['no answer', new NetworkError('https://nexd.test/x', 2, 'ECONNRESET', true, null)],
+      ['a deadline', new DeadlineExceededError('https://nexd.test/x', 60_000)],
+      [
+        'a spent retry budget',
+        new RetryBudgetExhaustedError('cred', { maxRetries: 1, windowMs: 1 }),
+      ],
+      [
+        'a body that is not JSON',
+        new ResponseBodyError(200, 'https://nexd.test/x', null, '<html>', null),
+      ],
+      ['a body too big', new ResponseTooLargeError('https://nexd.test/x', 1)],
+    ])(
+      'keeps going on %s, on the read or on the write: a warning, never a failed run',
+      async (_what, error) => {
+        for (const method of ['GET', 'PUT']) {
+          const fake = fakeNexd()
+          const failing: HttpClient = {
+            request: (req) =>
+              req.method === method ? Promise.reject(error) : fake.http.request(req),
+          }
+          const step = await provisioner().provisionCampaign(
+            { ...context(fake), http: failing },
+            { campaign: CAMPAIGN, existing: ours, clientName: 'Tchibo' },
+          )
+          expect(step).toEqual({
+            resources: [],
+            warnings: [
+              `The client label of campaign nxCamp is not confirmed (${error.name}); the next run looks again`,
+            ],
+          })
+        }
+      },
+    )
+
+    it('stops when the run is stopped, whatever the call failed with', async () => {
+      const fake = fakeNexd()
+      const stop = new AbortController()
+      const stopped: HttpClient = {
+        request: (req) => {
+          stop.abort(new Error('shutting down'))
+          return Promise.reject(new NetworkError(req.url, 0, undefined, false, stop.signal.reason))
+        },
+      }
+      await expect(
+        provisioner().provisionCampaign(
+          { ...context(fake), http: stopped, signal: stop.signal },
+          { campaign: CAMPAIGN, existing: ours, clientName: 'Tchibo' },
+        ),
+      ).rejects.toBeInstanceOf(NetworkError)
+    })
+
+    it("does not turn an error that is not NEXD's into a warning", async () => {
+      const fake = fakeNexd()
+      const broken: HttpClient = { request: () => Promise.reject(new TypeError('not a function')) }
+      await expect(
+        provisioner().provisionCampaign(
+          { ...context(fake), http: broken },
+          { campaign: CAMPAIGN, existing: ours, clientName: 'Tchibo' },
+        ),
+      ).rejects.toThrow('not a function')
+    })
+
+    /** A NEXD that refuses a campaign sent with keywords, and creates one sent without. */
+    const refusingKeywords = (fake: ReturnType<typeof fakeNexd>, status: number) => {
+      const refused: unknown[] = []
+      const http: HttpClient = {
+        request: (req) => {
+          if ((req.body as { keywords?: unknown }).keywords === undefined)
+            return fake.http.request(req)
+          refused.push(req.body)
+          return Promise.reject(new HttpError(status, req.url, '{"error":"keywords: Tchibo"}'))
+        },
+      }
+      return { http, refused }
+    }
+
+    it.each([400, 422])(
+      'creates the campaign without the keyword when NEXD refuses it as written (HTTP %i)',
+      async (status) => {
+        const fake = fakeNexd()
+        const { http, refused } = refusingKeywords(fake, status)
+        const step = await provisioner().provisionCampaign(
+          { ...context(fake), http },
+          { campaign: CAMPAIGN, existing: [], clientName: 'Tchibo' },
+        )
+        // The label did not cost the campaign, and the warning names nobody.
+        expect(step).toEqual({
+          resources: [{ kind: NEXD_RESOURCE.campaign, externalId: 'nxCamp' }],
+          warnings: [
+            `NEXD refused to create the campaign with its client as a keyword (HTTP ${status}); campaign nxCamp was created without one`,
+          ],
+        })
+        expect(refused).toHaveLength(1)
+        expect(fake.seen.map((s) => s.body)).toEqual([
+          { name: 'DE2611 Tchibo Winter', folder_id: 'folder-1' },
+        ])
+      },
+    )
+
+    it.each([403, 500])(
+      'does not ask a second time after a failure that is not about the request (HTTP %i)',
+      async (status) => {
+        const fake = fakeNexd()
+        const { http, refused } = refusingKeywords(fake, status)
+        await expect(
+          provisioner().provisionCampaign(
+            { ...context(fake), http },
+            { campaign: CAMPAIGN, existing: [], clientName: 'Tchibo' },
+          ),
+        ).rejects.toBeInstanceOf(HttpError)
+        // A 5xx may have created the campaign: a second request could make a second one.
+        expect(refused).toHaveLength(1)
+        expect(fake.seen).toEqual([])
+      },
+    )
+
+    it('fails when NEXD refuses the campaign with or without the keyword', async () => {
+      const fake = fakeNexd()
+      const bodies: unknown[] = []
+      const refusing: HttpClient = {
+        request: (req) => {
+          bodies.push(req.body)
+          return Promise.reject(new HttpError(400, req.url, ''))
+        },
+      }
+      await expect(
+        provisioner().provisionCampaign(
+          { ...context(fake), http: refusing },
+          { campaign: CAMPAIGN, existing: [], clientName: 'Tchibo' },
+        ),
+      ).rejects.toBeInstanceOf(HttpError)
+      expect(bodies).toEqual([
+        { name: 'DE2611 Tchibo Winter', folder_id: 'folder-1', keywords: ['Tchibo'] },
+        { name: 'DE2611 Tchibo Winter', folder_id: 'folder-1' },
+      ])
+    })
+
+    it('fails on a refused request when there was no keyword to leave out', async () => {
+      const fake = fakeNexd()
+      let asked = 0
+      const refusing: HttpClient = {
+        request: (req) => {
+          asked += 1
+          return Promise.reject(new HttpError(422, req.url, ''))
+        },
+      }
+      await expect(
+        provisioner().provisionCampaign(
+          { ...context(fake), http: refusing },
+          { campaign: CAMPAIGN, existing: [], clientName: null },
+        ),
+      ).rejects.toBeInstanceOf(HttpError)
+      expect(asked).toBe(1)
+    })
   })
 
   it('is a capability the NEXD connector declares, with the folder it was given', async () => {
