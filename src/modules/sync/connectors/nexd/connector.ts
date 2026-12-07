@@ -22,7 +22,7 @@ import type {
   SyncContext,
 } from '../../types.ts'
 import { NexdContractError, NexdVerificationError } from './errors.ts'
-import { mapNexdRows, performanceDate, type NexdDay } from './mapper.ts'
+import { CLICK_OUT_EVENT_PREFIX, mapNexdRows, performanceDate, type NexdDay } from './mapper.ts'
 import { createNexdProvisioner, type NexdProvisionOptions } from './provision.ts'
 import {
   nexdLinkConfig,
@@ -40,6 +40,8 @@ export { NexdContractError, NexdVerificationError }
 
 export const NEXD_MAX_WINDOW_DAYS = 21
 const DEFAULT_BASE_URL = 'https://api.nexd.com'
+/** How many creatives one warning names before it counts the rest. */
+const MAX_CREATIVES_LISTED = 10
 /** The connection probe fails fast instead of riding the full retry schedule. */
 const PROBE_DEADLINE_MS = 20_000
 
@@ -223,7 +225,7 @@ export function createNexdConnector(options: NexdConnectorOptions = {}): NexdCon
   async function fetchEntity(
     ctx: SyncContext<NexdLinkConfig>,
     entity: LinkEntity,
-  ): Promise<{ rows: CanonicalDailyRow[]; warnings: string[] }> {
+  ): Promise<{ rows: CanonicalDailyRow[]; warnings: string[]; clicksNotStored: number }> {
     const maxDays = Math.min(NEXD_MAX_WINDOW_DAYS, ctx.source.maxWindowDays || NEXD_MAX_WINDOW_DAYS)
     const days: NexdDay[] = []
     const warnings: string[] = []
@@ -239,14 +241,50 @@ export function createNexdConnector(options: NexdConnectorOptions = {}): NexdCon
       totals.engagement.clicks += fetched.totals.engagement.clicks
     }
 
+    const clickthroughCtaId = ctx.config.clickthrough_cta_id
     const rows = mapNexdRows({
       language: ctx.link.language,
       campaignTag: entity.campaignTag,
       eventMap: ctx.eventMap,
+      ...(clickthroughCtaId === undefined ? {} : { clickthroughCtaId }),
       days,
     })
     verify(entity.externalId, rows, totals)
-    return { rows, warnings }
+    return { rows, warnings, clicksNotStored: clicksNotStored(days, rows, clickthroughCtaId) }
+  }
+
+  /**
+   * The clicks NEXD counted in the window for a creative that got no click row in it: one that
+   * sends no click-out event (a NEXD template, or a creative that names its button another way).
+   * 0 when it has click rows, when NEXD counted none, or on a link that stores none.
+   */
+  function clicksNotStored(
+    days: NexdDay[],
+    rows: CanonicalDailyRow[],
+    clickthroughCtaId: string | undefined,
+  ): number {
+    if (clickthroughCtaId === undefined) return 0
+    if (rows.some((row) => row.ctaClicks.some((cta) => cta.ctaId === clickthroughCtaId))) return 0
+    return days.reduce((acc, day) => acc + (day.performance.ctr?.value ?? 0), 0)
+  }
+
+  /** One warning for the link, however many creatives it is about: a run of 150 stays readable. */
+  function clicksNotStoredWarning(
+    window: DateWindow,
+    missing: { liveId: string; clicks: number }[],
+  ): string {
+    const listed = missing
+      .slice(0, MAX_CREATIVES_LISTED)
+      .map(({ liveId, clicks }) => `${liveId} (${clicks})`)
+      .join(', ')
+    const more =
+      missing.length > MAX_CREATIVES_LISTED
+        ? ` and ${missing.length - MAX_CREATIVES_LISTED} more`
+        : ''
+    return (
+      `${missing.length} creative(s) with clicks on NEXD sent no ${CLICK_OUT_EVENT_PREFIX} event in ` +
+      `${window.from}..${window.to}, so no click is stored for them: live_id ${listed}${more}`
+    )
   }
 
   return {
@@ -309,10 +347,17 @@ export function createNexdConnector(options: NexdConnectorOptions = {}): NexdCon
         throw new NexdContractError(`link ${ctx.link.id} has no creative (live_id) entity`)
       }
       const result: FetchResult = { rows: [], warnings: [], covered: ctx.window }
+      const withoutClicks: { liveId: string; clicks: number }[] = []
       for (const entity of creatives) {
         const fetched = await fetchEntity(ctx, entity)
         result.rows.push(...fetched.rows)
         result.warnings.push(...fetched.warnings)
+        if (fetched.clicksNotStored > 0) {
+          withoutClicks.push({ liveId: entity.externalId, clicks: fetched.clicksNotStored })
+        }
+      }
+      if (withoutClicks.length > 0) {
+        result.warnings.push(clicksNotStoredWarning(ctx.window, withoutClicks))
       }
       return result
     },

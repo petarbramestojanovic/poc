@@ -16,8 +16,28 @@ export interface NexdMapperInput {
   language: string
   campaignTag: string
   eventMap: EventMapEntry[]
+  /**
+   * The CTA the creative's click-outs are written to (nexdLinkConfig.clickthrough_cta_id). Left
+   * out, clicks come from the event map alone.
+   */
+  clickthroughCtaId?: string
   days: NexdDay[]
 }
+
+/**
+ * The events a creative of ours sends when one of its buttons opens the landing page:
+ * `user-clicktag [cta]`, `user-clicktag [cta-card-1]`, `user-clicktag [cta-final]`, … The name in
+ * the brackets is the creative's own, so no list of names is the day's clicks; the beginning is
+ * what they share (decided 2026-12-07).
+ */
+export const CLICK_OUT_EVENT_PREFIX = 'user-clicktag'
+const isClickOut = (name: string): boolean => name.startsWith(CLICK_OUT_EVENT_PREFIX)
+
+/**
+ * NEXD's own count of the same click-outs: `CTR [global]`, `CTR [item1]`, `CTR [First media]`, …
+ * and a bare `CTR`. Which of them a creative sends depends on how it was built.
+ */
+const isNexdClickEvent = (name: string): boolean => name === 'CTR' || name.startsWith('CTR [')
 
 /** Plan §NEXD: these two events map to metrics regardless of the link's event_map. */
 const BUILT_IN_EVENT_MAP: EventMapEntry[] = [
@@ -63,8 +83,22 @@ export function mapNexdRows(input: NexdMapperInput): CanonicalDailyRow[] {
       unmapped: new Map(),
     }
 
+    const clickCta = input.clickthroughCtaId
+
     for (const event of events) {
       const name = event.action.original
+      if (clickCta !== undefined) {
+        // The day's clicks are its click-out events added up, whatever the creative called its
+        // buttons. A day without one has no click row: absent is not zero.
+        if (isClickOut(name)) {
+          addCount(row.ctaClicks, 'ctaId', clickCta, event.count)
+          continue
+        }
+        // NEXD counting the same click-outs: writing one to a CTA as well would count them twice
+        // in every read that adds a campaign's CTAs up, whatever the event map says about it, and
+        // it is no stranger for the unmapped queue either.
+        if (isNexdClickEvent(name)) continue
+      }
       const target = eventMap.get(name)
       if (!target) {
         row.unmapped.set(name, (row.unmapped.get(name) ?? 0) + event.count)

@@ -28,7 +28,11 @@ const linkFields = {
   credential: z.string().trim().min(1).optional(),
 }
 
-/** The CTA every Zeus link writes its clicks to (zeusLinkConfig.clickthrough_cta_id). */
+/**
+ * The CTA a platform's click-outs are written to: each link's config names it
+ * (`clickthrough_cta_id`, on Zeus and on NEXD). One definition per campaign, one series per
+ * source: analytics.cta_clicks is keyed by source, and sources are never added together.
+ */
 export const CLICKTHROUGH_CTA = { ctaId: 'clickthrough', name: 'Click-out' } as const
 
 export const zeusPresetSchema = z.strictObject({
@@ -109,6 +113,14 @@ export const NEXD_STANDARD_EVENTS = [
   { eventName: 'Unique [Hover]', targetKind: 'metric', targetId: 'hovered' },
 ] as const
 
+/**
+ * Every NEXD link says where its clicks go (nexdLinkConfig.clickthrough_cta_id): the day's clicks
+ * are the creative's click-out events (`user-clicktag [cta]`, `user-clicktag [cta-card-1]`, …),
+ * written to the campaign's click-out CTA. Each creative names its own, so the connector takes
+ * them by their beginning and no list of names could be mapped here.
+ */
+const NEXD_LINK_CONFIG = { clickthrough_cta_id: CLICKTHROUGH_CTA.ctaId } as const
+
 export const nexdPresetSchema = z
   .strictObject({
     /**
@@ -139,6 +151,7 @@ export function nexdSetup(input: NexdPreset): SourceSetup {
     source: 'nexd',
     language: input.language ?? '',
     ...(input.credential === undefined ? {} : { credential: input.credential }),
+    config: { ...NEXD_LINK_CONFIG },
     entities: [
       ...(input.campaignId === undefined
         ? []
@@ -153,8 +166,9 @@ export function nexdSetup(input: NexdPreset): SourceSetup {
         }),
       ),
     ],
-    // 'Page seen [...]' and 'CTR [...]' are named per creative, so they are not guessed here:
-    // they arrive in external.unmapped_event and are mapped once someone has seen them.
+    // What a creative names itself ('user-pageview [...]', 'user-clicktag [...]') is not guessed
+    // here: it arrives in external.unmapped_event and is mapped once someone has seen it.
+    ctas: [CLICKTHROUGH_CTA],
     eventMap: [...NEXD_STANDARD_EVENTS],
   })
 }
@@ -191,7 +205,9 @@ export function zeusProvisionedSetup(entities: readonly ProvisionedEntity[]): So
 export function nexdProvisionedSetup(entities: readonly ProvisionedEntity[]): SourceSetup {
   return sourceSetupSchema.parse({
     source: 'nexd',
+    config: { ...NEXD_LINK_CONFIG },
     entities: provisionedEntitySetups(entities.filter((entity) => entity.level === 'creative')),
+    ctas: [CLICKTHROUGH_CTA],
     eventMap: [...NEXD_STANDARD_EVENTS],
   })
 }
