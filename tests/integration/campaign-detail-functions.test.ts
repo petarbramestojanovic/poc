@@ -505,13 +505,17 @@ describe('the campaign detail functions (0024)', () => {
       },
     )
 
+    // campaign_creatives, campaign_creative_daily and their helper campaign_creative_days are
+    // 0027's, and listed in campaign-creative-functions.test.ts. Any other campaign_ function
+    // must be in a list above.
     it('lists every function this migration added to the schema: none is left open by accident', async () => {
       await asService()
       const rows = await sql<{ signature: string }>(
         `SELECT p.oid::regprocedure::text AS signature
            FROM pg_proc p
           WHERE p.pronamespace = 'analytics'::regnamespace
-            AND (p.proname = 'get_campaign' OR p.proname LIKE 'campaign\\_%')`,
+            AND (p.proname = 'get_campaign' OR p.proname LIKE 'campaign\\_%')
+            AND p.proname NOT LIKE 'campaign\\_creative%'`,
       )
       expect(rows.map((row) => row.signature).sort()).toEqual(
         [...PUBLIC_FUNCTIONS, ...PRIVATE_FUNCTIONS].sort(),
