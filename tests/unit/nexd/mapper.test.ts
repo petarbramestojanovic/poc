@@ -112,6 +112,165 @@ describe('NEXD mapper', () => {
     )
   })
 
+  describe("with the link's click CTA (nexdLinkConfig.clickthrough_cta_id)", () => {
+    const base = {
+      impressions: 1000,
+      viewable: { value: 800 },
+      engagement: { value: 90 },
+      dwell: 1,
+    }
+    const event = (name: string, count: number) => ({ action: { original: name }, count })
+    const map = (days: NexdDay[], eventMap = EVENT_MAP) =>
+      mapNexdRows({
+        language: 'de',
+        campaignTag: 'nx_1',
+        eventMap,
+        clickthroughCtaId: 'clickthrough',
+        days,
+      })
+
+    it("adds the day's click-out events up, whatever the creative called its buttons", () => {
+      const [row] = map([
+        {
+          date: '2026-11-03',
+          performance: { ...base, ctr: { value: 500 } },
+          events: [
+            event('user-clicktag [cta-card-1]', 300),
+            event('user-clicktag [cta-card-2]', 150),
+            event('user-clicktag [cta-final]', 30),
+            event('user-clicktag', 1),
+            event('Sound on', 9),
+          ],
+        },
+      ])
+      // One entry on the link's CTA: 481, the events' sum, not the 500 NEXD counts for the day.
+      expect(row?.ctaClicks).toEqual([{ ctaId: 'clickthrough', count: 481 }])
+      // They are known, not strangers: only the event nobody mapped is queued.
+      expect(row?.unmapped).toEqual(new Map([['Sound on', 9]]))
+    })
+
+    it("never counts NEXD's own click events beside them, though the event map sends CTR [global] to the same CTA", () => {
+      // The fixture's week: 860 clicks as NEXD counts them, in ctr.value and as CTR [global].
+      const days = fixtureDays().map((day, index) => ({
+        ...day,
+        events: [...day.events, event('user-clicktag [cta]', 100 + index)],
+      }))
+      const rows = map(days)
+      expect(rows.map((r) => r.ctaClicks)).toEqual(
+        days.map((_day, index) => [{ ctaId: 'clickthrough', count: 100 + index }]),
+      )
+      // Everything else of the day is untouched.
+      expect(sum(rows, (r) => r.metrics.impressions)).toBe(KNOWN_TOTALS.impressions)
+      expect(sum(rows, (r) => r.metrics.interactions)).toBe(KNOWN_TOTALS.interactions)
+      expect(sum(rows, (r) => r.pageViews.find((p) => p.pageId === 'main')?.count)).toBe(
+        KNOWN_TOTALS.game_started,
+      )
+      expect(sum(rows, (r) => r.unmapped.get('Sound on'))).toBe(350)
+      expect(rows.every((r) => !r.unmapped.has('CTR [global]'))).toBe(true)
+    })
+
+    it('never writes a click event to a second CTA either: a read adds every CTA of the campaign up', () => {
+      const [row] = map(
+        [
+          {
+            date: '2026-11-03',
+            performance: base,
+            events: [
+              event('user-clicktag [cta]', 40),
+              event('CTR [item1]', 300),
+              event('CTR', 2),
+              event('Shop opened', 7),
+            ],
+          },
+        ],
+        [
+          { eventName: 'user-clicktag [cta]', targetKind: 'cta_click', targetId: 'cta_shop' },
+          { eventName: 'CTR [item1]', targetKind: 'cta_click', targetId: 'cta_shop' },
+          { eventName: 'Shop opened', targetKind: 'cta_click', targetId: 'cta_shop' },
+        ],
+      )
+      expect(row?.ctaClicks).toEqual([
+        { ctaId: 'clickthrough', count: 40 },
+        { ctaId: 'cta_shop', count: 7 },
+      ])
+      expect(row?.unmapped.size).toBe(0)
+    })
+
+    it("has no click row for a day without a click-out event, whatever NEXD's own number says", () => {
+      const rows = map([
+        {
+          date: '2026-11-03',
+          performance: { ...base, ctr: { value: 12 } },
+          events: [event('CTR [global]', 12)],
+        },
+        { date: '2026-11-04', performance: { ...base, ctr: { value: 0 } }, events: [] },
+        {
+          date: '2026-11-05',
+          performance: base,
+          events: [event('user-clicktag [cta]', 0)],
+        },
+      ])
+      // Absent is not zero: a creative that sends no such event says nothing about clicks.
+      expect(rows[0]?.ctaClicks).toEqual([])
+      expect(rows[0]?.unmapped.size).toBe(0)
+      expect(rows[1]?.ctaClicks).toEqual([])
+      // An event that came with a count of 0 is a 0.
+      expect(rows[2]?.ctaClicks).toEqual([{ ctaId: 'clickthrough', count: 0 }])
+    })
+
+    it('only takes events that begin with user-clicktag: another button event is an event like any other', () => {
+      const [row] = map([
+        {
+          date: '2026-11-03',
+          performance: base,
+          events: [
+            event('user-interaction [cta]', 9),
+            event('user-click [cta]', 4),
+            event('User-clicktag [cta]', 2),
+            event('my user-clicktag [cta]', 1),
+            event('CTRL panel [open]', 3),
+          ],
+        },
+      ])
+      expect(row?.ctaClicks).toEqual([])
+      expect(row?.unmapped).toEqual(
+        new Map([
+          ['user-interaction [cta]', 9],
+          ['user-click [cta]', 4],
+          ['User-clicktag [cta]', 2],
+          ['my user-clicktag [cta]', 1],
+          ['CTRL panel [open]', 3],
+        ]),
+      )
+    })
+
+    it('leaves a link without one exactly as it was: clicks from the event map, the rest queued', () => {
+      const [row] = mapNexdRows({
+        language: 'de',
+        campaignTag: 'nx_1',
+        eventMap: EVENT_MAP,
+        days: [
+          {
+            date: '2026-11-03',
+            performance: { ...base, ctr: { value: 500 } },
+            events: [
+              event('CTR [global]', 3),
+              event('CTR [item1]', 300),
+              event('user-clicktag [cta]', 290),
+            ],
+          },
+        ],
+      })
+      expect(row?.ctaClicks).toEqual([{ ctaId: 'clickthrough', count: 3 }])
+      expect(row?.unmapped).toEqual(
+        new Map([
+          ['CTR [item1]', 300],
+          ['user-clicktag [cta]', 290],
+        ]),
+      )
+    })
+  })
+
   it('accepts the documented `dt` timestamp as well as `date`, in the source day zone', () => {
     const base = { impressions: 1, viewable: { value: 1 }, engagement: { value: 1 }, dwell: 1 }
     expect(performanceDate({ ...base, date: '2026-09-01' })).toBe('2026-09-01')

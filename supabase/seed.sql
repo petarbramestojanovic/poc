@@ -22,7 +22,7 @@ INSERT INTO external.credential (id, source_id, name, secret_env_var) VALUES
 
 INSERT INTO external.campaign_link (id, campaign_id, source_id, credential_id, language, config) VALUES
   ('00000000-0000-4000-8000-000000000021', '00000000-0000-4000-8000-000000000002', 'nexd',
-   '00000000-0000-4000-8000-000000000011', 'de', '{}'),
+   '00000000-0000-4000-8000-000000000011', 'de', '{"clickthrough_cta_id": "clickthrough"}'),
   ('00000000-0000-4000-8000-000000000022', '00000000-0000-4000-8000-000000000002', 'zeus',
    '00000000-0000-4000-8000-000000000012', 'de', '{"clickthrough_cta_id": "clickthrough"}');
 
@@ -39,6 +39,9 @@ INSERT INTO external.link_entity (link_id, source_id, level, external_id, role, 
   ('00000000-0000-4000-8000-000000000022', 'zeus', 'creative', '12345',     NULL,         'Dev MPU V1',           'mpu_v1',    '00000000-0000-4000-8000-000000000033'),
   ('00000000-0000-4000-8000-000000000022', 'zeus', 'pixel',    'dev1eng',   'engagement', 'Dev engagement pixel', 'mpu_v1',    '00000000-0000-4000-8000-000000000033');
 
+-- The NEXD link names its click CTA (migration 0026), so its clicks are its creatives'
+-- `user-clicktag …` events and the 'CTR [global]' row below is never read: it stays as what a link
+-- from before 0026 looked like.
 INSERT INTO external.event_map (link_id, event_name, target_kind, target_id) VALUES
   ('00000000-0000-4000-8000-000000000021', 'Unique [Touch]',   'metric',    'interactions'),
   ('00000000-0000-4000-8000-000000000021', 'Unique [Hover]',   'metric',    'hovered'),

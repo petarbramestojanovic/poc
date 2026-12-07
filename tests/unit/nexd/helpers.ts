@@ -101,20 +101,42 @@ export function failingHttp(error: Error): HttpClient & { meta: RequestMeta[] } 
 export const httpStatus = (status: number) =>
   failingHttp(new HttpError(status, 'https://nexd.test/analytics/creatives/0', ''))
 
-/** A synthetic response with 1 impression per day, so chunk tests can check coverage. */
-export function syntheticResponse(window: DateWindow, withEventsList = true) {
+/** What a synthetic creative says about clicks, per day; left out, it says nothing. */
+export interface SyntheticClicks {
+  /** NEXD's own click number (`performance[].ctr.value`). */
+  nexd?: number
+  /** The creative's click-out event, `user-clicktag [cta]`. */
+  clickOuts?: number
+}
+
+/**
+ * A synthetic response with 100 impressions per day, so chunk tests can check coverage. With
+ * `clicks` every day carries NEXD's click number, the creative's click-out event, or both.
+ */
+export function syntheticResponse(
+  window: DateWindow,
+  withEventsList = true,
+  clicks: SyntheticClicks = {},
+) {
   const days = eachDay(window.from, window.to)
   const perf = days.map((date) => ({
     date,
     impressions: 100,
     viewable: { value: 80 },
     engagement: { value: 10 },
+    ...(clicks.nexd === undefined ? {} : { ctr: { value: clicks.nexd } }),
     dwell: 20_000,
   }))
   const item = (name: string, count: number) => ({ action: { original: name }, count })
+  const eventsOf = (dayCount: number) => [
+    item('Unique [Touch]', 5 * dayCount),
+    ...(clicks.clickOuts === undefined
+      ? []
+      : [item('user-clicktag [cta]', clicks.clickOuts * dayCount)]),
+  ]
   const analytics: Record<string, unknown> = {
     performance: perf,
-    events: [item('Unique [Touch]', 5 * days.length)],
+    events: eventsOf(days.length),
     summary: {
       totals: {
         impressions: 100 * days.length,
@@ -124,7 +146,7 @@ export function syntheticResponse(window: DateWindow, withEventsList = true) {
     },
   }
   if (withEventsList) {
-    analytics.eventsList = Object.fromEntries(days.map((d) => [d, [item('Unique [Touch]', 5)]]))
+    analytics.eventsList = Object.fromEntries(days.map((d) => [d, eventsOf(1)]))
   }
   return { result: { analytics } }
 }
@@ -132,6 +154,8 @@ export function syntheticResponse(window: DateWindow, withEventsList = true) {
 export interface ContextOptions {
   dayTimezone?: string
   signal?: AbortSignal
+  /** The link's click CTA (nexdLinkConfig.clickthrough_cta_id); left out = a link without one. */
+  clickthroughCtaId?: string
 }
 
 export type TestContext = SyncContext<NexdLinkConfig> & { captures: RawCapture[] }
@@ -143,6 +167,10 @@ export function context(
   options: ContextOptions = {},
 ): TestContext {
   const captures: RawCapture[] = []
+  const config: NexdLinkConfig =
+    options.clickthroughCtaId === undefined
+      ? {}
+      : { clickthrough_cta_id: options.clickthroughCtaId }
   return {
     source: {
       id: 'nexd',
@@ -158,10 +186,10 @@ export function context(
       sourceId: 'nexd',
       credentialId: 'cred-1',
       language: 'de',
-      config: {},
+      config,
       enabled: true,
     },
-    config: {},
+    config,
     entities,
     eventMap: EVENT_MAP,
     credential: { id: 'cred-1', name: 'nexd-main', secret: 'test-key', accountScope: {} },

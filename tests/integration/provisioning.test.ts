@@ -205,7 +205,7 @@ describe('provisioning a campaign', () => {
         external_id: 'live-nx-it-prov-cr-swipe-card',
         campaign_tag: swipe?.tag,
         creative_name: 'Swipe Card',
-        config: {},
+        config: { clickthrough_cta_id: 'clickthrough' },
       },
       {
         source_id: 'nexd',
@@ -213,7 +213,7 @@ describe('provisioning a campaign', () => {
         external_id: 'live-nx-it-prov-cr-voting-ad',
         campaign_tag: voting?.tag,
         creative_name: 'Voting Ad',
-        config: {},
+        config: { clickthrough_cta_id: 'clickthrough' },
       },
       {
         source_id: 'zeus',

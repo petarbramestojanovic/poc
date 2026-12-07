@@ -18,6 +18,10 @@ export const nexdPerformanceItem = z.looseObject({
   loaded: z.number().optional(),
   viewable: z.looseObject({ value: z.number() }),
   engagement: z.looseObject({ value: z.number() }),
+  /**
+   * The day's clicks as NEXD counts them (`value`, a count; NEXD's own name for it is "ctr").
+   * Never stored: read to say when a creative has clicks there and sent no click-out event.
+   */
   ctr: z.looseObject({ value: z.number() }).optional(),
   /** Average dwell per engaged user, milliseconds. */
   dwell: z.number(),
@@ -45,5 +49,14 @@ export const nexdResponse = z.looseObject({
 })
 export type NexdResponse = z.infer<typeof nexdResponse>
 
-export const nexdLinkConfig = z.object({}).strict()
+export const nexdLinkConfig = z.strictObject({
+  /**
+   * The CTA the creative's clicks are written to (analytics.cta of the link's campaign). Set, a
+   * day's clicks are its `user-clicktag …` events added up (the click-outs a creative of ours
+   * reports) and NEXD's own `CTR …` events are not counted beside them; left out (a link from
+   * before 0026 that nobody touched), clicks come from the link's event map alone, as they always
+   * did.
+   */
+  clickthrough_cta_id: z.string().min(1).optional(),
+})
 export type NexdLinkConfig = z.infer<typeof nexdLinkConfig>

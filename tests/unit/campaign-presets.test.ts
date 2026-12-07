@@ -117,7 +117,7 @@ describe('nexd preset', () => {
         creativeType: 'Reveal Ad',
       },
     ])
-    expect(setup.config).toEqual({})
+    expect(setup.config).toEqual({ clickthrough_cta_id: 'clickthrough' })
   })
 
   it('needs a label for every creative: it is the name a client sees, and NEXD gives none', () => {
@@ -136,6 +136,32 @@ describe('nexd preset', () => {
       { eventName: 'Unique [Touch]', targetKind: 'metric', targetId: 'interactions' },
       { eventName: 'Unique [Hover]', targetKind: 'metric', targetId: 'hovered' },
     ])
+  })
+
+  it('says where the clicks go, and defines that CTA: the one Zeus writes to, so the two compare', () => {
+    const nexd = nexdSetup(nexdPresetSchema.parse({ creatives: [{ liveId: 'nx_1', label: 'V1' }] }))
+    const zeus = zeusSetup(zeusPresetSchema.parse({ campaignId: '18', idType: 'internal_id' }))
+
+    expect(nexd.config).toEqual({ clickthrough_cta_id: 'clickthrough' })
+    // The CTA the config points at is part of the setup: a click row for a CTA the campaign does
+    // not have is refused by the database, and the whole day with it.
+    expect(nexd.ctas.map((cta) => cta.ctaId)).toEqual([nexd.config.clickthrough_cta_id])
+    expect(nexd.ctas).toEqual(zeus.ctas)
+    expect(nexd.config.clickthrough_cta_id).toBe(zeus.config.clickthrough_cta_id)
+  })
+
+  it('gives a provisioned link the same config, events and CTA as a hand-set one', () => {
+    const byHand = nexdSetup(
+      nexdPresetSchema.parse({ creatives: [{ liveId: 'nx_1', label: 'V1' }] }),
+    )
+    const provisioned = PLATFORM_PRESETS.nexd.fromProvisioned([
+      { level: 'creative', externalId: 'nx_1', creative: { tag: 't1', name: 'V1' } },
+    ])
+    // The same config, to the letter: a PUT whose config differs from the stored one is refused
+    // once the link has data, so a provisioned link could never take a creative by hand.
+    expect(provisioned.config).toEqual(byHand.config)
+    expect(provisioned.eventMap).toEqual(byHand.eventMap)
+    expect(provisioned.ctas).toEqual(byHand.ctas)
   })
 
   it('names the NEXD campaign as a campaign-level id, so provisioning adds creatives to it', () => {
