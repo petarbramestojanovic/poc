@@ -3,7 +3,7 @@ import { HttpError, type HttpClient } from '../../core/http/HttpClient.ts'
 import type { Logger } from '../../core/log.ts'
 import type { IndustryDefinition } from './repo.ts'
 
-// The LLM step: Gemini 2.5 Flash through OpenRouter picks one of app.industry for a campaign whose
+// The LLM step: Gemini 3.1 Flash Lite through OpenRouter picks one of app.industry for a campaign whose
 // brand the keyword table does not know. The prompt is the one of Brame's KPI dashboard, word for
 // word, so both services classify alike.
 //
@@ -17,7 +17,11 @@ import type { IndustryDefinition } from './repo.ts'
 // answer that names none of them is Other Industries.
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
-export const INDUSTRY_MODEL = 'google/gemini-2.5-flash'
+/**
+ * Replaced Gemini 2.5 Flash on 2026-12-16, which OpenRouter had no provider for any more. A model
+ * that is withdrawn answers 404 to every call: campaigns stay unclassified until this is changed.
+ */
+export const INDUSTRY_MODEL = 'google/gemini-3.1-flash-lite'
 
 /** What an answer naming no industry becomes. app.industry must have it (verifyIndustryMap). */
 export const FALLBACK_INDUSTRY = 'Other Industries'
@@ -108,6 +112,8 @@ export async function askIndustry(
         messages: [{ role: 'user', content: buildPrompt(industries, input) }],
         temperature: 0.1,
         max_tokens: 50,
+        // The model thinks unless told not to, and its thinking would count against max_tokens.
+        reasoning: { effort: 'none' },
       },
       credentialKey: 'openrouter',
       log: deps.log,
