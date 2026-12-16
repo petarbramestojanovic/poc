@@ -194,7 +194,7 @@ describe('campaign industry after a Salesforce push', () => {
     const client = {
       Client_Type__c: 'Indirect',
       Related_Account__c: '001ITINDUSTRYCLNT1',
-      Related_Account__Name__c: 'IT Industry Client AG',
+      Related_Account_Name__c: 'IT Industry Client AG',
     }
 
     it("tells the LLM the client's name, never the agency's", async () => {
@@ -208,7 +208,7 @@ describe('campaign industry after a Salesforce push', () => {
 
     it("finds a known brand in the client's name, in the push itself", async () => {
       const summary = await push(
-        record(21, { ...client, Related_Account__Name__c: 'IT Industry LIDL Stiftung' }),
+        record(21, { ...client, Related_Account_Name__c: 'IT Industry LIDL Stiftung' }),
       )
 
       expect(summary).toMatchObject({ created: 1, classifying: 0 })
@@ -217,7 +217,7 @@ describe('campaign industry after a Salesforce push', () => {
     })
 
     it('goes by the billed account while the client has no name yet', async () => {
-      const summary = await push(record(22, { ...client, Related_Account__Name__c: undefined }))
+      const summary = await push(record(22, { ...client, Related_Account_Name__c: undefined }))
 
       expect(summary).toMatchObject({ created: 1, classifying: 1 })
       expect(at(prompts)).toContain('Kunde: IT Industry Agency GmbH')
@@ -258,7 +258,7 @@ describe('campaign industry after a Salesforce push', () => {
         record(25, {
           ...client,
           Related_Account__c: '001ITINDUSTRYCLNT2',
-          Related_Account__Name__c: 'IT Industry Other Client AG',
+          Related_Account_Name__c: 'IT Industry Other Client AG',
         }),
       )
 
@@ -285,7 +285,7 @@ describe('campaign industry after a Salesforce push', () => {
       await push(record(27))
 
       prompts = []
-      const summary = await push(record(27, { ...client, Related_Account__Name__c: undefined }))
+      const summary = await push(record(27, { ...client, Related_Account_Name__c: undefined }))
 
       expect(summary).toMatchObject({ classifying: 0 })
       expect(await stored(27)).toMatchObject({ industry: 'Retail', source: 'llm' })

@@ -315,9 +315,9 @@ function read<S extends z.ZodType>(
 
 /**
  * Accounts that stand in Related_Account__c where a deal has no related account: Salesforce fills
- * the field on direct deals with one account of its own (178 of the 183 direct deals in the export
- * of 2026-12-03, across 109 billed accounts). It names nobody, so it is read as "no related
- * account" and never becomes a company.
+ * the field on direct deals with one account of its own, named 'Direct Booking' (178 of the 183
+ * direct deals in the export of 2026-12-03, across 109 billed accounts). It names nobody, so it is
+ * read as "no related account" and never becomes a company.
  */
 export const NO_CLIENT_ACCOUNT_IDS: ReadonlySet<string> = new Set(['001Vj000006tjXKIAY'])
 
@@ -325,7 +325,7 @@ const clientType = z.string().trim().toLowerCase().pipe(z.enum(CLIENT_TYPES))
 
 /**
  * Who the campaign is for, from Client_Type__c, Related_Account__c and the related account's name
- * (Related_Account__Name__c, or the name behind Related_Account__r when that comes instead).
+ * (Related_Account_Name__c, or the name behind Related_Account__r when that comes instead).
  *
  *   a real related account          the client, on a direct deal too (a subsidiary billed for its
  *                                   parent's campaign). Without a name it is taken only if we know
@@ -349,8 +349,8 @@ function clientFields(
   const stated = opp.Related_Account__c
   const related = read('Related_Account__c', stated, accountId, warnings)
   const name = read(
-    'Related_Account__Name__c',
-    opp.Related_Account__Name__c ?? relatedName(opp, 'Related_Account__r'),
+    'Related_Account_Name__c',
+    opp.Related_Account_Name__c ?? relatedName(opp, 'Related_Account__r'),
     accountName,
     warnings,
   )

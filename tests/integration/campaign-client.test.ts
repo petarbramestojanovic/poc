@@ -64,7 +64,7 @@ const indirect = (n: number, over: Record<string, unknown> = {}) =>
   record(n, {
     Client_Type__c: 'Indirect',
     Related_Account__c: DAIRY,
-    Related_Account__Name__c: 'IT Client Dairy AG',
+    Related_Account_Name__c: 'IT Client Dairy AG',
     ...over,
   })
 
@@ -207,7 +207,7 @@ describe('the client of a campaign', () => {
       await pushed([indirect(4), indirect(5)])
 
       const next = await pushed(
-        indirect(4, { Related_Account__Name__c: 'IT Client Dairy Group AG' }),
+        indirect(4, { Related_Account_Name__c: 'IT Client Dairy Group AG' }),
       )
 
       expect(next).toMatchObject({ rejected: [], warnings: [] })
@@ -272,7 +272,7 @@ describe('the client of a campaign', () => {
       await pushed(
         direct(12, {
           Related_Account__c: BREWERY,
-          Related_Account__Name__c: 'IT Client Brewery Holding AG',
+          Related_Account_Name__c: 'IT Client Brewery Holding AG',
         }),
       )
 
@@ -288,7 +288,7 @@ describe('the client of a campaign', () => {
       await pushed(
         direct(13, {
           Related_Account__c: ROASTERY,
-          Related_Account__Name__c: 'IT Client Roastery as the other field spells it',
+          Related_Account_Name__c: 'IT Client Roastery as the other field spells it',
         }),
       )
 
@@ -306,7 +306,7 @@ describe('the client of a campaign', () => {
         direct(20),
         indirect(21, {
           Related_Account__c: ROASTERY,
-          Related_Account__Name__c: 'IT Client Roastery GmbH',
+          Related_Account_Name__c: 'IT Client Roastery GmbH',
         }),
       ])
 
@@ -333,7 +333,7 @@ describe('the client of a campaign', () => {
       await pushed(direct(22))
       const through = indirect(23, {
         Related_Account__c: ROASTERY,
-        Related_Account__Name__c: 'IT Client Roastery',
+        Related_Account_Name__c: 'IT Client Roastery',
       })
 
       expect(await pushed(through)).toMatchObject({ created: 1, rejected: [], warnings: [] })
@@ -371,7 +371,7 @@ describe('the client of a campaign', () => {
           Account_Name__c: 'IT Client Agency GmbH',
           Client_Type__c: 'Indirect',
           Related_Account__c: AGENCY_2,
-          Related_Account__Name__c: 'IT Client Second Agency GmbH',
+          Related_Account_Name__c: 'IT Client Second Agency GmbH',
         })
       const back = (n: number) =>
         record(n, {
@@ -379,7 +379,7 @@ describe('the client of a campaign', () => {
           Account_Name__c: 'IT Client Second Agency GmbH',
           Client_Type__c: 'Indirect',
           Related_Account__c: AGENCY,
-          Related_Account__Name__c: 'IT Client Agency GmbH',
+          Related_Account_Name__c: 'IT Client Agency GmbH',
         })
 
       const summaries = await Promise.all(
@@ -397,7 +397,7 @@ describe('the client of a campaign', () => {
   // between, and nothing may be invented.
   describe('while Salesforce sends no name for the related account', () => {
     const unnamed = (n: number, over: Record<string, unknown> = {}) =>
-      indirect(n, { Related_Account__Name__c: undefined, ...over })
+      indirect(n, { Related_Account_Name__c: undefined, ...over })
 
     it('sets the campaign up without a client, creates no company, and says so', async () => {
       const summary = await pushed(unnamed(40))
@@ -464,7 +464,7 @@ describe('the client of a campaign', () => {
       const next = await pushed(
         indirect(50, {
           Related_Account__c: BREWERY,
-          Related_Account__Name__c: 'IT Client Brewery AG',
+          Related_Account_Name__c: 'IT Client Brewery AG',
         }),
       )
 
@@ -485,7 +485,7 @@ describe('the client of a campaign', () => {
         direct(51, {
           Client_Type__c: 'Indirect',
           Related_Account__c: BREWERY,
-          Related_Account__Name__c: 'IT Client Brewery AG',
+          Related_Account_Name__c: 'IT Client Brewery AG',
         }),
       )
       expect(await stored(51)).toMatchObject({ client_ref: BREWERY, client_type: 'indirect' })
@@ -531,7 +531,7 @@ describe('the client of a campaign', () => {
         record(61, {
           Client_Type__c: null,
           Related_Account__c: null,
-          Related_Account__Name__c: null,
+          Related_Account_Name__c: null,
         }),
       )
 
@@ -601,7 +601,7 @@ describe('the client of a campaign', () => {
     await ingestOpportunities({ db, registry: createDefaultRegistry(), log: capturing }, [
       indirect(80),
       direct(81),
-      indirect(82, { Related_Account__c: BREWERY, Related_Account__Name__c: undefined }),
+      indirect(82, { Related_Account__c: BREWERY, Related_Account_Name__c: undefined }),
     ])
 
     const logged = lines.join('\n')
