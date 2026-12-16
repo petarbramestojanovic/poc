@@ -125,7 +125,7 @@ describe('pickIndustry', () => {
 })
 
 describe('askIndustry', () => {
-  it('posts the prompt to Gemini 2.5 Flash through OpenRouter with the key, and picks the answer', async () => {
+  it('posts the prompt to Gemini 3.1 Flash Lite, thinking off, through OpenRouter with the key, and picks the answer', async () => {
     const { deps, sent } = scripted(() => completion('Retail'))
 
     expect(await askIndustry(deps, INDUSTRIES, INPUT)).toBe('Retail')
@@ -137,8 +137,9 @@ describe('askIndustry', () => {
       messages: [{ role: 'user', content: buildPrompt(INDUSTRIES, INPUT) }],
       temperature: 0.1,
       max_tokens: 50,
+      reasoning: { effort: 'none' },
     })
-    expect(INDUSTRY_MODEL).toBe('google/gemini-2.5-flash')
+    expect(INDUSTRY_MODEL).toBe('google/gemini-3.1-flash-lite')
   })
 
   it('matches a loose answer and falls back to Other Industries', async () => {
@@ -171,6 +172,12 @@ describe('askIndustry', () => {
     ['a refused key', () => new Response('{"error":"No auth credentials"}', { status: 401 })],
   ])('answers null for %s', async (_name, answer) => {
     expect(await askIndustry(scripted(answer).deps, INDUSTRIES, INPUT)).toBeNull()
+  })
+
+  it('answers null for a model no provider offers any more, without asking again', async () => {
+    const { deps, sent } = scripted(() => new Response('{"error":{"code":404}}', { status: 404 }))
+    expect(await askIndustry(deps, INDUSTRIES, INPUT)).toBeNull()
+    expect(sent).toHaveLength(1)
   })
 
   it('answers null when the network fails', async () => {
