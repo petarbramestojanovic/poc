@@ -4,7 +4,7 @@ SELECT c.id, c.company_id, co.name AS company_name, c.name, c.primary_source, c.
        c.amount_currency, c.deal_type, c.country, c.creative_types, c.owner_name,
        c.manager_external_id, c.manager_name, c.external_modified_at, c.industry,
        c.industry_source, c.client_company_id, cl.name AS client_name, c.client_type,
-       c.external_system, c.external_id, c.created_at, c.updated_at,
+       c.is_custom, c.external_system, c.external_id, c.created_at, c.updated_at,
        coalesce(
          (SELECT jsonb_agg(
                    jsonb_build_object(

@@ -6,6 +6,7 @@ import {
   CampaignNotFoundError,
   CompanyMismatchError,
   CredentialNotResolvedError,
+  CustomCampaignError,
   EntityInUseError,
   InvalidSetupError,
   PlatformHasDataError,
@@ -486,6 +487,21 @@ export async function describeExternalIds(
   )
 }
 
+/**
+ * Locks a campaign for a change to its platforms or creatives: everything that gives it any starts
+ * here, so one made by hand never gets one.
+ */
+async function lockForPlatforms(tx: Tx, campaignId: string): Promise<repo.CampaignRecord> {
+  const campaign = await repo.findCampaignForUpdate(tx, campaignId)
+  if (!campaign) throw new CampaignNotFoundError(`campaign ${campaignId} does not exist`)
+  if (campaign.isCustom) {
+    throw new CustomCampaignError(
+      `campaign ${campaignId} was made by hand for tracking pages; it has no platforms or creatives`,
+    )
+  }
+  return campaign
+}
+
 // --- what provisioning asks of the setup --------------------------------------------------------
 
 /** One campaign with its creatives and links, or a 404. */
@@ -509,8 +525,7 @@ export async function ensureCreativesForTypes(
   campaignId: string,
 ): Promise<repo.CreativeRecord[]> {
   return deps.db.withTransaction(async (tx) => {
-    const campaign = await repo.findCampaignForUpdate(tx, campaignId)
-    if (!campaign) throw new CampaignNotFoundError(`campaign ${campaignId} does not exist`)
+    const campaign = await lockForPlatforms(tx, campaignId)
     const existing = await repo.listCreatives(tx, campaignId)
     const typesCovered = new Set(existing.map((c) => c.type).filter((t) => t !== null))
     for (const type of campaign.creativeTypes) {
@@ -538,8 +553,7 @@ export async function addCreative(
   input: NewCreative,
 ): Promise<repo.CreativeRecord> {
   const creative = await deps.db.withTransaction(async (tx) => {
-    const campaign = await repo.findCampaignForUpdate(tx, campaignId)
-    if (!campaign) throw new CampaignNotFoundError(`campaign ${campaignId} does not exist`)
+    await lockForPlatforms(tx, campaignId)
     return repo.insertCreative(tx, {
       campaignId,
       tag: null,
@@ -565,8 +579,7 @@ export async function addPlatformIds(
   if (!source) throw new Error('checkSources returned nothing for one source')
   const result = await translatingConflicts(() =>
     deps.db.withTransaction(async (tx) => {
-      const campaign = await repo.findCampaignForUpdate(tx, campaignId)
-      if (!campaign) throw new CampaignNotFoundError(`campaign ${campaignId} does not exist`)
+      const campaign = await lockForPlatforms(tx, campaignId)
       const link = await applySource(tx, campaignId, source)
       await settleHeadline(tx, campaign)
       return link
@@ -620,8 +633,7 @@ export async function setPlatformIds(
   const result = await translatingConflicts(() =>
     deps.db.withTransaction(async (tx) => {
       // Campaign first, then its link: the order a push takes too.
-      const campaign = await repo.findCampaignForUpdate(tx, campaignId)
-      if (!campaign) throw new CampaignNotFoundError(`campaign ${campaignId} does not exist`)
+      const campaign = await lockForPlatforms(tx, campaignId)
 
       const link = await repo.findLink(tx, campaignId, source.source, source.language)
       let outcome: PlatformChange['outcome']
@@ -723,8 +735,7 @@ export async function removePlatform(
   language: string,
 ): Promise<repo.CampaignRecord> {
   const campaign = await deps.db.withTransaction(async (tx) => {
-    const current = await repo.findCampaignForUpdate(tx, campaignId)
-    if (!current) throw new CampaignNotFoundError(`campaign ${campaignId} does not exist`)
+    const current = await lockForPlatforms(tx, campaignId)
     const link = await repo.findLink(tx, campaignId, sourceId, language)
     if (!link) {
       throw new PlatformNotFoundError(

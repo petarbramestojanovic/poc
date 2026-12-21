@@ -52,9 +52,9 @@ interface StoredRow {
   utm_campaign: string
   utm_content: string
   utm_term: string
-  brame_1: string
-  brame_2: string
-  brame_3: string
+  klea_1: string
+  klea_2: string
+  klea_3: string
   visits: number
   conversions: number
 }
@@ -122,7 +122,7 @@ describe('the page tracker against the database', () => {
   async function rows(campaign = ACTIVE): Promise<StoredRow[]> {
     const found = await db.query<StoredRow & { visits: string; conversions: string }>(
       `SELECT campaign_id, source, language, events_date, overflow, referrer, utm_source, utm_medium,
-              utm_campaign, utm_content, utm_term, brame_1, brame_2, brame_3, visits, conversions
+              utm_campaign, utm_content, utm_term, klea_1, klea_2, klea_3, visits, conversions
          FROM analytics.utm_daily WHERE campaign_id = $1
         ORDER BY events_date, overflow, language, utm_source, utm_medium, referrer`,
       [campaign],
@@ -209,6 +209,17 @@ describe('the page tracker against the database', () => {
     ])
   })
 
+  it('stores the language of a region tag, and a visit whose language it cannot read', async () => {
+    const app = build()
+    for (const language of ['de', 'de-CH', 'deutsch']) {
+      expect((await post(app, { campaign_id: ACTIVE, language })).statusCode).toBe(204)
+    }
+    expect((await rows()).map((r) => [r.language, r.visits])).toEqual([
+      ['', 1],
+      ['de', 2],
+    ])
+  })
+
   it('keeps languages apart', async () => {
     const app = build()
     await post(app, { campaign_id: ACTIVE, language: 'de', utm_source: 'a' })
@@ -225,7 +236,7 @@ describe('the page tracker against the database', () => {
       utm_campaign: 'tab\there\u0000null',
       utm_content: 'x'.repeat(5_000), // the body stays under 8 KB
       utm_term: '🎉'.repeat(300),
-      brame_1: '<img src=x onerror=alert(1)>',
+      klea_1: '<img src=x onerror=alert(1)>',
       referrer: 'https://evil.example.com/p?token=abc#frag',
     }
     const res = await post(app, { campaign_id: ACTIVE, ...hostile })
@@ -235,7 +246,7 @@ describe('the page tracker against the database', () => {
       utm_source: "'); DROP TABLE analytics.utm_daily; --",
       utm_medium: "O'Reilly",
       utm_campaign: 'tabherenull',
-      brame_1: '<img src=x onerror=alert(1)>',
+      klea_1: '<img src=x onerror=alert(1)>',
       referrer: 'https://evil.example.com/p',
       visits: 1,
     })

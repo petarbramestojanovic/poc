@@ -48,9 +48,9 @@ describe('parsePageEvent', () => {
       utm_campaign: 'kw47',
       utm_content: 'tiles',
       utm_term: 'kaffee',
-      brame_1: 'one',
-      brame_2: 'two',
-      brame_3: 'three',
+      klea_1: 'one',
+      klea_2: 'two',
+      klea_3: 'three',
     }
     expect(parsePageEvent(body)).toEqual({
       campaignId: CAMPAIGN,
@@ -63,9 +63,9 @@ describe('parsePageEvent', () => {
         utm_campaign: 'kw47',
         utm_content: 'tiles',
         utm_term: 'kaffee',
-        brame_1: 'one',
-        brame_2: 'two',
-        brame_3: 'three',
+        klea_1: 'one',
+        klea_2: 'two',
+        klea_3: 'three',
       },
     })
   })
@@ -93,6 +93,29 @@ describe('parsePageEvent', () => {
   })
 
   it.each([
+    ['de-CH', 'de'],
+    ['de_AT', 'de'],
+    ['zh-Hans-CN', 'zh'],
+    ['GSW-CH', 'gsw'],
+  ])('keeps the language of the tag %s: %s', (language, expected) => {
+    expect(parsePageEvent({ campaign_id: CAMPAIGN, language }).language).toBe(expected)
+  })
+
+  it.each(['deutsch', 'd', 'x-klingon', '-de', '42', 'd\u00e4', 'de CH', 'x'.repeat(5_000)])(
+    'counts the visit without a language when it cannot read %j',
+    (language) => {
+      expect(parsePageEvent({ campaign_id: CAMPAIGN, language })).toMatchObject({
+        event: 'visit',
+        language: '',
+      })
+    },
+  )
+
+  it('does not read the old brame_ parameters', () => {
+    expect(parsePageEvent({ campaign_id: CAMPAIGN, brame_1: 'a' }).values).toEqual(EMPTY_VALUES)
+  })
+
+  it.each([
     ['not an object', ''],
     [null, ''],
     [[], ''],
@@ -103,9 +126,8 @@ describe('parsePageEvent', () => {
     [{ campaign_id: CAMPAIGN, utm_source: 42 }, 'utm_source'],
     [{ campaign_id: CAMPAIGN, utm_source: ['a'] }, 'utm_source'],
     [{ campaign_id: CAMPAIGN, referrer: { href: 'x' } }, 'referrer'],
-    [{ campaign_id: CAMPAIGN, language: 'deutsch' }, 'language'],
-    [{ campaign_id: CAMPAIGN, language: 'de-CH' }, 'language'],
-    [{ campaign_id: CAMPAIGN, language: 'd' }, 'language'],
+    [{ campaign_id: CAMPAIGN, language: 42 }, 'language'],
+    [{ campaign_id: CAMPAIGN, language: ['de'] }, 'language'],
   ])('refuses %j, naming %s', (body, path) => {
     expect(invalidPaths(body)).toContain(path)
   })

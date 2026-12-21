@@ -4,9 +4,9 @@
 --
 --   $1 campaign_id   $2 events_date   $3 language
 --   $4 referrer  $5 utm_source  $6 utm_medium  $7 utm_campaign  $8 utm_content  $9 utm_term
---   $10 brame_1  $11 brame_2  $12 brame_3   (TRACKED_FIELDS order; positional, so
---                                              tests/integration/page-tracking.test.ts reads every
---                                              column back by name)
+--   $10 klea_1  $11 klea_2  $12 klea_3   (TRACKED_FIELDS order; positional, so
+--                                         tests/integration/page-tracking.test.ts reads every
+--                                         column back by name)
 --   $13 visits  $14 conversions  $15 the cap on a campaign's combinations a day
 --
 -- Nothing is written, and no row comes back, when the campaign does not exist or is archived.
@@ -32,7 +32,7 @@ target AS MATERIALIZED (
                 AND u.source = 'brame'
                 AND u.language = $3::text
                 AND NOT u.overflow
-                -- The same expression as the generated column combination_key (0019).
+                -- The same expression as the generated column combination_key (0019, 0029).
                 AND u.combination_key = md5(
                       $4::text || E'\x1f' || $5::text || E'\x1f' || $6::text || E'\x1f' ||
                       $7::text || E'\x1f' || $8::text || E'\x1f' || $9::text || E'\x1f' ||
@@ -53,7 +53,7 @@ target AS MATERIALIZED (
 )
 INSERT INTO analytics.utm_daily AS d (
   campaign_id, events_date, language, overflow,
-  referrer, utm_source, utm_medium, utm_campaign, utm_content, utm_term, brame_1, brame_2, brame_3,
+  referrer, utm_source, utm_medium, utm_campaign, utm_content, utm_term, klea_1, klea_2, klea_3,
   visits, conversions
 )
 SELECT campaign.id, $2::date, $3::text, target.overflow,

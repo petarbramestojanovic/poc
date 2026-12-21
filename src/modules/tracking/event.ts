@@ -12,7 +12,8 @@ import { InvalidEventError } from './errors.ts'
 //     the cut shows. Case is kept: utm values are case-sensitive in every analytics tool.
 //   * The referrer loses its query string and fragment (a query can carry an email address or a
 //     token; and every query would be a combination of its own) and any user:password.
-//   * language: a two- or three-letter code, lower-cased; '' = the page did not say.
+//   * language: the two- or three-letter code a language tag begins with, lower-cased ('de-CH' is
+//     'de'); '' = the page did not say, or said something else. It never costs the visit.
 //
 // Fields the schema does not know are ignored, so an older or newer tag still counts.
 
@@ -24,9 +25,9 @@ export const TRACKED_FIELDS = [
   'utm_campaign',
   'utm_content',
   'utm_term',
-  'brame_1',
-  'brame_2',
-  'brame_3',
+  'klea_1',
+  'klea_2',
+  'klea_3',
 ] as const
 
 export type TrackedField = (typeof TRACKED_FIELDS)[number]
@@ -50,9 +51,7 @@ const text = z.string().nullish()
 const pageEventSchema = z.object({
   campaign_id: z.guid(),
   event: z.enum(PAGE_EVENTS).default('visit'),
-  language: text.refine((value) => value == null || /^([a-z]{2,3})?$/.test(clean(value)), {
-    error: 'must be a two- or three-letter language code',
-  }),
+  language: text,
   ...(Object.fromEntries(TRACKED_FIELDS.map((field) => [field, text])) as Record<
     TrackedField,
     typeof text
@@ -76,7 +75,7 @@ export function parsePageEvent(body: unknown): PageEvent {
   return {
     campaignId: data.campaign_id.toLowerCase(),
     event: data.event,
-    language: clean(data.language ?? ''),
+    language: languageCode(data.language),
     values,
   }
 }
@@ -84,9 +83,9 @@ export function parsePageEvent(body: unknown): PageEvent {
 // Every C0 and C1 control character and DEL (Unicode category Cc), anywhere in the value.
 const CONTROL = /\p{Cc}/gu
 
-/** Lower-cased, trimmed and without control characters: the language code before its check. */
-function clean(value: string): string {
-  return value.replace(CONTROL, '').trim().toLowerCase()
+/** The language of a tag such as 'de', 'de-CH' or 'de_CH'; '' for anything that is not one. */
+function languageCode(value: string | null | undefined): string {
+  return /^([a-z]{2,3})(?:[-_]|$)/.exec(cleanValue(value).toLowerCase())?.[1] ?? ''
 }
 
 /** Trimmed, without control characters, and at most FIELD_MAX_CHARS characters. */

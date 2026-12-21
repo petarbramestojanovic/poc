@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { TRACKED_FIELDS } from '../../src/modules/tracking/event.ts'
 import { SEED, sqlstateOf, useTransactionalClient } from './db.ts'
 
-// Migration 0019: analytics.utm_daily, the counts the public page tracker keeps, and the two
-// functions a logged-in reader reads them with. Every test runs in a transaction that is rolled
+// Migrations 0019 and 0029: analytics.utm_daily, the counts the public page tracker keeps, and the
+// three functions a logged-in reader reads them with. Every test runs in a transaction that is rolled
 // back; rows are inserted as the service (postgres) and read as `authenticated`, the role a
 // signed-in browser has.
 
@@ -15,6 +15,10 @@ const UNIQUE = '23505'
 
 const BREAKDOWN = 'analytics.utm_breakdown(uuid,text,date,date,text)'
 const SOURCE_MEDIUM = 'analytics.utm_source_medium(uuid,date,date,text)'
+const DAYS = 'analytics.utm_days(uuid,date,date,text)'
+
+/** The most rows a breakdown answers with (0029); `total_rows` says how many there are. */
+const MAX_ROWS = 100
 
 /** A second campaign of the seed company, so a read can be shown to stay inside its campaign. */
 const OTHER = '00000000-0000-4000-8000-000000001901'
@@ -22,12 +26,19 @@ const OTHER = '00000000-0000-4000-8000-000000001901'
 interface Breakdown {
   visits: number
   conversions: number
+  total_rows: number
   rows: { value: string; visits: number; conversions: number }[]
 }
 interface SourceMedium {
   visits: number
   conversions: number
+  total_rows: number
   rows: { utm_source: string; utm_medium: string; visits: number; conversions: number }[]
+}
+interface Days {
+  visits: number
+  conversions: number
+  days: { day: string; visits: number; conversions: number }[]
 }
 
 type Row = Partial<Record<(typeof TRACKED_FIELDS)[number], string>> & {
@@ -39,7 +50,7 @@ type Row = Partial<Record<(typeof TRACKED_FIELDS)[number], string>> & {
   conversions?: number
 }
 
-describe('analytics.utm_daily and its read functions (0019)', () => {
+describe('analytics.utm_daily and its read functions (0019, 0029)', () => {
   const { sql } = useTransactionalClient()
 
   async function insert(...rows: Row[]): Promise<void> {
@@ -113,7 +124,41 @@ describe('analytics.utm_daily and its read functions (0019)', () => {
     return row.result
   }
 
+  async function days(
+    from: string | null = '2026-11-01',
+    to: string | null = '2026-11-30',
+    language: string | null = null,
+    campaign: string | null = SEED.campaignId,
+  ): Promise<Days> {
+    const [row] = await sql<{ result: Days }>(
+      `SELECT analytics.utm_days(p_campaign_id => $1, p_from => $2, p_to => $3,
+                                 p_language => $4) AS result`,
+      [campaign, from, to, language],
+    )
+    if (row === undefined) throw new Error('no answer')
+    return row.result
+  }
+
+  /** `count` values of one field on one day, the first with the most visits. */
+  const insertMany = (field: 'utm_source' | 'utm_term', count: number) =>
+    sql(
+      `INSERT INTO analytics.utm_daily (campaign_id, events_date, ${field}, visits)
+       SELECT $1, '2026-11-10', 'value-' || lpad(n::text, 4, '0'), $2::int + 1 - n
+         FROM generate_series(1, $2::int) AS n`,
+      [SEED.campaignId, count],
+    )
+
   describe('the table', () => {
+    it('has the klea_ columns of 0029 and none of the old names', async () => {
+      const columns = await sql<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'analytics' AND table_name = 'utm_daily'`,
+      )
+      const names = columns.map((column) => column.column_name)
+      expect(names).toEqual(expect.arrayContaining([...TRACKED_FIELDS]))
+      expect(names.filter((name) => name.startsWith('brame_'))).toEqual([])
+    })
+
     it('defaults every text field to empty and both counts to 0', async () => {
       await sql(
         `INSERT INTO analytics.utm_daily (campaign_id, events_date) VALUES ($1, '2026-11-24')`,
@@ -270,6 +315,7 @@ describe('analytics.utm_daily and its read functions (0019)', () => {
         // Totals count every visit of the period: those without a value and the overflow row too.
         visits: 28,
         conversions: 5,
+        total_rows: 3,
         rows: [
           { value: 'Alpha', visits: 7, conversions: 0 },
           { value: 'Brame', visits: 7, conversions: 3 },
@@ -329,13 +375,31 @@ describe('analytics.utm_daily and its read functions (0019)', () => {
       expect(await breakdown('utm_source')).toEqual({
         visits: 1,
         conversions: 0,
+        total_rows: 1,
         rows: [{ value: 'mine', visits: 1, conversions: 0 }],
       })
     })
 
     it('answers zeros and no rows for a period without visits', async () => {
       await asReader()
-      expect(await breakdown('utm_source')).toEqual({ visits: 0, conversions: 0, rows: [] })
+      expect(await breakdown('utm_source')).toEqual({
+        visits: 0,
+        conversions: 0,
+        total_rows: 0,
+        rows: [],
+      })
+    })
+
+    it('answers the 100 values with the most visits, and says how many there are', async () => {
+      await insertMany('utm_source', MAX_ROWS + 20)
+      await asReader()
+      const answer = await breakdown('utm_source')
+      expect(answer.rows).toHaveLength(MAX_ROWS)
+      expect(answer.rows[0]).toEqual({ value: 'value-0001', visits: 120, conversions: 0 })
+      expect(answer.rows.at(-1)).toEqual({ value: 'value-0100', visits: 21, conversions: 0 })
+      expect(answer.total_rows).toBe(MAX_ROWS + 20)
+      // The totals count what the cut left out: 120 + 119 + … + 1.
+      expect(answer.visits).toBe(7_260)
     })
 
     it.each([
@@ -345,6 +409,7 @@ describe('analytics.utm_daily and its read functions (0019)', () => {
       "utm_source'; DROP TABLE x; --",
       '',
       'overflow',
+      'brame_1',
     ])(
       'refuses the dimension %j: it is compared as data, never used as a column',
       async (dimension) => {
@@ -388,6 +453,7 @@ describe('analytics.utm_daily and its read functions (0019)', () => {
       expect(await sourceMedium()).toEqual({
         visits: 24,
         conversions: 4,
+        total_rows: 3,
         rows: [
           { utm_source: 'Brame', utm_medium: 'display', visits: 6, conversions: 1 },
           { utm_source: '', utm_medium: 'cpc', visits: 3, conversions: 3 },
@@ -406,10 +472,74 @@ describe('analytics.utm_daily and its read functions (0019)', () => {
       expect((await sourceMedium('2026-11-01', '2026-11-30', 'de')).visits).toBe(10)
       expect((await sourceMedium(null, null, null)).visits).toBe(111)
     })
+
+    it('answers the 100 pairs with the most visits, and says how many there are', async () => {
+      await insertMany('utm_source', MAX_ROWS + 1)
+      await asReader()
+      const answer = await sourceMedium()
+      expect(answer.rows).toHaveLength(MAX_ROWS)
+      expect(answer.rows[0]).toMatchObject({ utm_source: 'value-0001', visits: 101 })
+      expect(answer.total_rows).toBe(MAX_ROWS + 1)
+    })
+  })
+
+  describe('analytics.utm_days', () => {
+    it('adds a day up over every language and combination, the overflow row included', async () => {
+      await insert(
+        { day: '2026-11-12', utm_source: 'a', language: 'de', visits: 5, conversions: 1 },
+        { day: '2026-11-12', utm_source: 'b', language: 'fr', visits: 2 },
+        { day: '2026-11-12', overflow: true, visits: 3, conversions: 1 },
+        { day: '2026-11-10', visits: 1 },
+      )
+      await asReader()
+      expect(await days()).toEqual({
+        visits: 11,
+        conversions: 2,
+        // Days in order, and no filler for the 11th: only the days with a row.
+        days: [
+          { day: '2026-11-10', visits: 1, conversions: 0 },
+          { day: '2026-11-12', visits: 10, conversions: 2 },
+        ],
+      })
+    })
+
+    it('takes the same period and language as utm_breakdown', async () => {
+      await insert(
+        { day: '2026-10-31', utm_source: 'a', language: 'de', visits: 1 },
+        { day: '2026-11-01', utm_source: 'a', language: 'de', visits: 10 },
+        { day: '2026-11-30', utm_source: 'a', language: 'de', visits: 100 },
+        { day: '2026-11-30', utm_source: 'a', language: 'fr', visits: 1000 },
+        { day: '2026-12-01', utm_source: 'a', visits: 10_000 },
+      )
+      await asReader()
+      for (const [from, to, language] of [
+        ['2026-11-01', '2026-11-30', null],
+        ['2026-11-01', '2026-11-30', 'de'],
+        [null, '2026-11-01', null],
+        ['2026-11-30', null, null],
+        [null, null, ''],
+        [null, null, null],
+      ] as const) {
+        const answer = await days(from, to, language)
+        expect(answer.visits).toBe((await breakdown('utm_source', from, to, language)).visits)
+        expect(answer.days.reduce((sum, day) => sum + day.visits, 0)).toBe(answer.visits)
+      }
+      expect((await days('2026-11-01', '2026-11-30', 'de')).visits).toBe(110)
+    })
+
+    it('stays inside its campaign, and answers zeros where nothing was counted', async () => {
+      await addOtherCampaign()
+      await insert({ campaign: OTHER, day: '2026-11-10', visits: 5 })
+      await asReader()
+      const nothing = { visits: 0, conversions: 0, days: [] }
+      expect(await days()).toEqual(nothing)
+      expect(await days(null, null, null, null)).toEqual(nothing)
+      expect((await days(null, null, null, OTHER)).visits).toBe(5)
+    })
   })
 
   describe('who may call them', () => {
-    it.each([BREAKDOWN, SOURCE_MEDIUM])(
+    it.each([BREAKDOWN, SOURCE_MEDIUM, DAYS])(
       '%s: a reader may, anon and PUBLIC may not; it runs as the caller',
       async (signature) => {
         const [row] = await sql<{

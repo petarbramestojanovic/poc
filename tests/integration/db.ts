@@ -54,3 +54,20 @@ export async function sqlstateOf(run: () => Promise<unknown>): Promise<string | 
     return (error as { code?: string }).code
   }
 }
+
+/**
+ * Makes the rest of the transaction a request of this user, as PostgREST opens one (null = a token
+ * that names nobody). The id is set under both names: Supabase's auth service reads the whole token
+ * (`request.jwt.claims`), while the auth.uid() of the bare Postgres image, which is what a stack
+ * without that service has (CI), reads `request.jwt.claim.sub` alone.
+ */
+export async function signInAs(
+  run: (text: string, params?: unknown[]) => Promise<unknown>,
+  userId: string | null,
+): Promise<void> {
+  await run(
+    `SELECT set_config('request.jwt.claims', $1, true), set_config('request.jwt.claim.sub', $2, true)`,
+    [userId === null ? '' : JSON.stringify({ sub: userId, role: 'authenticated' }), userId ?? ''],
+  )
+  await run('SET LOCAL ROLE authenticated')
+}

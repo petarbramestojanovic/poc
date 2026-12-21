@@ -87,6 +87,8 @@ export interface CampaignRecord extends CampaignDealFields, CampaignClientFields
    */
   industry: string | null
   industrySource: IndustrySource | null
+  /** Made by hand in the frontend (migration 0030), never by a push: it takes no platform ids. */
+  isCustom: boolean
   externalRef: ExternalRef | null
   createdAt: Date
   updatedAt: Date
@@ -131,6 +133,7 @@ interface CampaignRow extends ExternalRefColumns {
   industry_source: IndustrySource | null
   client_company_id: string | null
   client_type: ClientType | null
+  is_custom: boolean
   created_at: Date
   updated_at: Date
 }
@@ -169,6 +172,7 @@ const toCampaign = (row: CampaignRow): CampaignRecord => ({
   industrySource: row.industry_source,
   clientCompanyId: row.client_company_id,
   clientType: row.client_type,
+  isCustom: row.is_custom,
   externalRef: toExternalRef(row),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
