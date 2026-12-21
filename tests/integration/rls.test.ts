@@ -128,6 +128,15 @@ describe('RLS and the reader grants', () => {
       },
     )
 
+    // 0030: that a person made it leaves through read functions; who that was, through nothing.
+    it.each(['is_custom', 'created_by', 'updated_by'])(
+      'never reads app.campaign.%s',
+      async (column) => {
+        await asAuthenticated()
+        expect(await sqlstateOf(() => sql(`SELECT ${column} FROM app.campaign`))).toBe(DENIED)
+      },
+    )
+
     it('cannot get at them with SELECT * either', async () => {
       await asAuthenticated()
       expect(await sqlstateOf(() => sql('SELECT * FROM app.campaign'))).toBe(DENIED)

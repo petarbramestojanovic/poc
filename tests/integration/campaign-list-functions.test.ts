@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { at } from '../helpers.ts'
 import { sqlstateOf, useTransactionalClient } from './db.ts'
 
-// Migrations 0017, 0018, 0021 and 0023: the two functions the frontend lists campaigns with. They are
+// Migrations 0017, 0018, 0021, 0023 and 0031: the two functions the frontend lists campaigns with. They are
 // SECURITY DEFINER, because a reader has no grant on app.company and gets a company's name here and
 // nowhere else. Since 0018 a row also carries the campaign's numbers (from its primary source only),
 // its delivery against the planned impressions, and the deal's country and owner; since 0021 the
 // client the campaign is for, as columns, filters, sort and search; since 0023 the list can be cut
-// to the campaigns that ended before a day the caller names.
+// to the campaigns that ended before a day the caller names; since 0031 a row says whether a person
+// made the campaign and what the page tracker counted for it (custom-campaign-functions.test.ts).
 //
 // Every test runs in a transaction that is rolled back. It first removes the campaigns that are
 // there, so the fixture below is the whole list: `total`, the defaults and the empty answer are
@@ -21,12 +22,13 @@ import { sqlstateOf, useTransactionalClient } from './db.ts'
 const DENIED = '42501' // insufficient_privilege
 
 const LIST_SIGNATURE =
-  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[],date)'
-/** What list_campaigns was before each migration that gave it arguments: 0017's, 0018's, 0021's. */
+  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[],date,boolean)'
+/** What list_campaigns was before each migration that gave it arguments: 0017's, 0018's, 0021's, 0023's. */
 const FORMER_LIST_SIGNATURES = [
   'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer)',
   'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[])',
   'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[])',
+  'analytics.list_campaigns(text,text,uuid[],text[],text[],text[],date,date,text,boolean,integer,integer,date,date,text[],text[],uuid[],text[],date)',
 ]
 /** The argument names, in order: the frontend calls by name, so each one is a contract. */
 const LIST_ARGUMENTS = [
@@ -49,6 +51,7 @@ const LIST_ARGUMENTS = [
   'p_client_ids',
   'p_client_types',
   'p_ended_before',
+  'p_custom',
 ]
 const OPTIONS_SIGNATURE = 'analytics.list_campaign_filter_options()'
 
@@ -109,7 +112,15 @@ const NUMBER_KEYS = [
 ]
 /** The keys 0021 adds: who the campaign is for. */
 const CLIENT_KEYS = ['client_id', 'client_name', 'client_type']
-const ROW_KEYS = [...RECORD_KEYS, ...DEAL_KEYS, ...NUMBER_KEYS, ...CLIENT_KEYS].sort()
+/** The keys 0031 adds: whether a person made the campaign, and what the page tracker counted. */
+const CUSTOM_KEYS = ['is_custom', 'visits', 'conversions']
+const ROW_KEYS = [
+  ...RECORD_KEYS,
+  ...DEAL_KEYS,
+  ...NUMBER_KEYS,
+  ...CLIENT_KEYS,
+  ...CUSTOM_KEYS,
+].sort()
 /** A campaign without a number: no analytics row, no planned impressions. */
 const NO_NUMBERS = Object.fromEntries(NUMBER_KEYS.map((key) => [key, null]))
 
@@ -150,9 +161,10 @@ type ListArgs = Partial<{
   p_client_ids: string[] | null
   p_client_types: string[] | null
   p_ended_before: string | null
+  p_custom: boolean | null
 }>
 
-describe('the campaign list functions (0017, 0018, 0021, 0023)', () => {
+describe('the campaign list functions (0017, 0018, 0021, 0023, 0031)', () => {
   const { sql } = useTransactionalClient()
 
   const asReader = () => sql('SET LOCAL ROLE authenticated')
@@ -317,8 +329,8 @@ describe('the campaign list functions (0017, 0018, 0021, 0023)', () => {
            FROM pg_proc WHERE oid = $1::regprocedure`,
         [LIST_SIGNATURE],
       )
-      expect(row).toEqual({ names: LIST_ARGUMENTS, arguments: 19, defaults: 19 })
-      expect(LIST_ARGUMENTS.at(-1)).toBe('p_ended_before')
+      expect(row).toEqual({ names: LIST_ARGUMENTS, arguments: 20, defaults: 20 })
+      expect(LIST_ARGUMENTS.at(-1)).toBe('p_custom')
     })
   })
 
@@ -354,6 +366,9 @@ describe('the campaign list functions (0017, 0018, 0021, 0023)', () => {
         client_id: null,
         client_name: null,
         client_type: null,
+        is_custom: false,
+        visits: null,
+        conversions: null,
         ...NO_NUMBERS,
       })
       // ISO 8601 with an offset, as PostgREST prints a timestamptz.

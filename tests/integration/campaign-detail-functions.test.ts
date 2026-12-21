@@ -5,7 +5,8 @@ import { sqlstateOf, useTransactionalClient } from './db.ts'
 // Migration 0024: the two functions the frontend's campaign detail page reads. One campaign with
 // its numbers per measurement source (analytics.get_campaign), and every day on record per source
 // (analytics.campaign_daily). Both run as their owner, like the campaign list, and get_campaign is
-// the one function the deal's amount leaves through.
+// the one function the deal's amount leaves through. Since 0031 get_campaign also says when the page
+// tracker counted something; what a custom campaign looks like is in custom-campaign-functions.test.ts.
 //
 // Every test runs in a transaction that is rolled back. It first removes the campaigns that are
 // there, so the fixture below is the whole world and the comparison with the list is exact. Every
@@ -47,7 +48,7 @@ const NOBODY = uuid(99)
 const NEXD_CREDENTIAL = '00000000-0000-4000-8000-000000000011'
 const ZEUS_CREDENTIAL = '00000000-0000-4000-8000-000000000012'
 
-/** A row of analytics.list_campaigns, as 0023 leaves it: 36 keys. */
+/** A row of analytics.list_campaigns, as 0031 leaves it: 39 keys. */
 const LIST_ROW_KEYS = [
   'id',
   'company_id',
@@ -85,6 +86,9 @@ const LIST_ROW_KEYS = [
   'planned_impressions',
   'delivered_impressions',
   'delivery',
+  'is_custom',
+  'visits',
+  'conversions',
 ]
 const AMOUNT_KEYS = ['amount', 'amount_currency']
 const CAMPAIGN_KEYS = [...LIST_ROW_KEYS, ...AMOUNT_KEYS].sort()
@@ -155,6 +159,8 @@ type SourceEntry = Record<(typeof SOURCE_NUMBER_KEYS)[number], Count> & {
 interface Detail {
   campaign: Record<string, unknown>
   sources: SourceEntry[]
+  /** The page tracker's first and last day (0031); null while it has counted nothing. */
+  tracking: { first_day: string; last_day: string } | null
 }
 type Day = Record<DayCountKey, Count> & { day: string }
 interface Daily {
@@ -506,8 +512,8 @@ describe('the campaign detail functions (0024)', () => {
     )
 
     // campaign_creatives, campaign_creative_daily and their helper campaign_creative_days are
-    // 0027's, and listed in campaign-creative-functions.test.ts. Any other campaign_ function
-    // must be in a list above.
+    // 0027's, and listed in campaign-creative-functions.test.ts; campaign_form_options is 0030's, in
+    // custom-campaign-functions.test.ts. Any other campaign_ function must be in a list above.
     it('lists every function this migration added to the schema: none is left open by accident', async () => {
       await asService()
       const rows = await sql<{ signature: string }>(
@@ -515,7 +521,8 @@ describe('the campaign detail functions (0024)', () => {
            FROM pg_proc p
           WHERE p.pronamespace = 'analytics'::regnamespace
             AND (p.proname = 'get_campaign' OR p.proname LIKE 'campaign\\_%')
-            AND p.proname NOT LIKE 'campaign\\_creative%'`,
+            AND p.proname NOT LIKE 'campaign\\_creative%'
+            AND p.proname <> 'campaign_form_options'`,
       )
       expect(rows.map((row) => row.signature).sort()).toEqual(
         [...PUBLIC_FUNCTIONS, ...PRIVATE_FUNCTIONS].sort(),
@@ -537,7 +544,7 @@ describe('the campaign detail functions (0024)', () => {
       }
     })
 
-    it('returns of app.campaign only columns a reader may select anyway, but for the approved six', async () => {
+    it('returns of app.campaign only columns a reader may select anyway, but for the approved seven', async () => {
       const rows = await sql<{ column_name: string }>(
         `SELECT column_name FROM information_schema.columns
           WHERE table_schema = 'app' AND table_name = 'campaign'
@@ -564,9 +571,16 @@ describe('the campaign detail functions (0024)', () => {
         'updated_at',
       ]
       for (const key of record) expect(readable.has(key), key).toBe(true)
-      // 0018 lets the country and the owner out, 0021 the client, 0024 the amount: approved, and
-      // their grants stay closed.
-      const approved = ['country', 'owner_name', 'client_company_id', 'client_type', ...AMOUNT_KEYS]
+      // 0018 lets the country and the owner out, 0021 the client, 0024 the amount, 0031 that a
+      // person made the campaign: approved, and their grants stay closed.
+      const approved = [
+        'country',
+        'owner_name',
+        'client_company_id',
+        'client_type',
+        'is_custom',
+        ...AMOUNT_KEYS,
+      ]
       for (const key of approved) expect(readable.has(key), key).toBe(false)
     })
   })
@@ -613,7 +627,7 @@ describe('the campaign detail functions (0024)', () => {
     describe('shape', () => {
       it.each(EVERY_CAMPAIGN)('has exactly the listed keys at every level for %s', async (id) => {
         const doc = await detail(id)
-        expect(Object.keys(doc).sort()).toEqual(['campaign', 'sources'])
+        expect(Object.keys(doc).sort()).toEqual(['campaign', 'sources', 'tracking'])
         expect(Object.keys(doc.campaign).sort()).toEqual(CAMPAIGN_KEYS)
         expect(doc.sources.length).toBeGreaterThan(0)
         for (const source of doc.sources) {
@@ -624,11 +638,11 @@ describe('the campaign detail functions (0024)', () => {
         }
       })
 
-      it('has 38 campaign keys: the list’s 36 and the two of the amount', async () => {
+      it('has 41 campaign keys: the list’s 39 and the two of the amount', async () => {
         const fromList = Object.keys(await listed(D1))
         const fromDetail = Object.keys((await detail(D1)).campaign)
-        expect(fromList).toHaveLength(36)
-        expect(fromDetail).toHaveLength(38)
+        expect(fromList).toHaveLength(39)
+        expect(fromDetail).toHaveLength(41)
         expect(fromDetail.filter((key) => !fromList.includes(key)).sort()).toEqual(AMOUNT_KEYS)
         expect(fromList.filter((key) => !fromDetail.includes(key))).toEqual([])
       })
@@ -695,6 +709,11 @@ describe('the campaign detail functions (0024)', () => {
             [D4],
           )
           await sql(`UPDATE app.campaign SET amount = 1.28 WHERE id = $1`, [D4])
+          await sql(
+            `INSERT INTO analytics.utm_daily (campaign_id, events_date, utm_source, visits, conversions)
+             VALUES ($1, '2026-05-01', 'a', 40, 2), ($1, '2026-05-03', 'b', 2, 0)`,
+            [D4],
+          )
         })
         const row = await compared(D4)
         expect(row.detail).toEqual(row.listed)
@@ -707,6 +726,8 @@ describe('the campaign detail functions (0024)', () => {
           desktop_impressions: null,
           planned_impressions: 128,
           delivery: 0.25,
+          visits: 42,
+          conversions: 2,
         })
       })
 
@@ -748,6 +769,9 @@ describe('the campaign detail functions (0024)', () => {
           planned_impressions: 8000,
           delivered_impressions: 2200,
           delivery: 0.275,
+          is_custom: false,
+          visits: null,
+          conversions: null,
           amount: 100,
           amount_currency: 'CHF',
         })

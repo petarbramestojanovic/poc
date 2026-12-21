@@ -12,8 +12,9 @@ import * as repo from './repo.ts'
 // and `npm run industries -- backfill` runs it over the campaigns that already exist.
 //
 // Once set, an industry never changes on its own: the write is one guarded UPDATE that only lands
-// while the campaign has none, so a value a person set in the meantime always wins. The LLM call
-// happens before it, outside any transaction, holding no lock and no connection.
+// while the campaign has none, so a value a person set in the meantime always wins, and while it is
+// still for the company that was asked about. The LLM call happens before it, outside any
+// transaction, holding no lock and no connection.
 //
 // One thing empties it again: a push that changes the company the campaign is classified by (its
 // client, else the billed company) undoes what the table or the LLM decided for the previous one
@@ -41,7 +42,10 @@ export interface IndustryDeps {
 
 export interface ClassifyOutcome {
   campaignId: string
-  /** set = written now; kept = it already had one; unresolved = nothing decided, nothing written. */
+  /**
+   * set = written now; kept = it already had one; unresolved = nothing written: nothing was decided,
+   * or it was decided for a client the campaign no longer has.
+   */
   outcome: 'set' | 'kept' | 'unresolved'
   /** What the campaign has after this: the new value, the one it kept, or still its old one. */
   industry: string | null
@@ -76,13 +80,20 @@ export async function classifyCampaign(
   }
 
   const write = reclassify ? repo.setIndustryUnlessManual : repo.setIndustryIfEmpty
-  if (await write(deps.db, campaignId, decided.industry, decided.via)) {
+  const decision = {
+    industry: decided.industry,
+    source: decided.via,
+    companyId: campaign.companyId,
+  }
+  if (await write(deps.db, campaignId, decision)) {
     return { campaignId, outcome: 'set', industry: decided.industry, via: decided.via }
   }
-  // Someone set it while the LLM was thinking (or, reclassifying, the answer was what it had).
+  // Someone set it while the LLM was thinking (or, reclassifying, the answer was what it had), or the
+  // campaign got another client, which empties it: the next push or the backfill asks again.
   const now = await repo.loadForClassification(deps.db, campaignId)
   if (!now) throw new CampaignNotFoundError(`campaign ${campaignId} does not exist`)
-  return { campaignId, outcome: 'kept', industry: now.industry, via: null }
+  const outcome = now.industry === null ? 'unresolved' : 'kept'
+  return { campaignId, outcome, industry: now.industry, via: null }
 }
 
 async function decide(

@@ -197,8 +197,9 @@ const serviceSchema = z
      */
     RENDER_EXTERNAL_URL: publicBaseUrl.optional().catch(undefined),
     /**
-     * The public page tracker (POST /pages/event): how many combinations of referrer, utm_ and brame_ values one campaign may get a day; a visit
-     * with a combination first seen after that is counted on the day's overflow row.
+     * The public page tracker (POST /pages/event): how many combinations of referrer, utm_ and
+     * klea_ values one campaign may get a day; a visit with a combination first seen after that is
+     * counted on the day's overflow row.
      */
     PAGE_COMBINATION_CAP: z.coerce.number().int().min(1).default(2000),
     /** Set by Render to the deployed commit. /healthz reports it so a deploy can see it is live. */

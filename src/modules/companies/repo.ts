@@ -95,9 +95,9 @@ export async function renameCompanyUnlessBilled(
 }
 
 export interface CompanyListItem extends CompanyRecord {
-  /** Campaigns billed to it. */
+  /** Campaigns billed to it: none that was made by hand. */
   campaigns: number
-  /** Campaigns it is the client of, billed to it or to an agency. */
+  /** Campaigns it is the client of, billed to it or to an agency, or made by hand. */
   clientCampaigns: number
 }
 

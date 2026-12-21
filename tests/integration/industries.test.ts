@@ -321,6 +321,69 @@ describe('campaign industry after a Salesforce push', () => {
     })
   })
 
+  // The LLM takes seconds, holding no lock: a push or the form of a campaign made by hand can give
+  // the campaign another client meanwhile. The answer is then about a company it is not for.
+  describe('a client that changes while the LLM is thinking', () => {
+    const client = (n: number) => ({
+      Client_Type__c: 'Indirect',
+      Related_Account__c: `001ITINDUSTRYCLNT${n}`,
+      Related_Account_Name__c: `IT Industry Client ${n} AG`,
+    })
+    const created = async (n: number, over: Record<string, unknown>) => {
+      await push(record(n, over), withoutKey)
+      const campaign = await stored(n)
+      if (!campaign) throw new Error(`campaign ${String(n)} was not created`)
+      return campaign
+    }
+    /** The LLM answers Retail, after a push that says something else about the campaign. */
+    const answerAfterPush = (n: number, over: Record<string, unknown>) => {
+      answer = async () => {
+        await push(record(n, over), withoutKey)
+        return completion('Retail')
+      }
+    }
+
+    it('leaves the campaign empty, and the next classification goes by the new client', async () => {
+      const { id } = await created(30, client(1))
+      answerAfterPush(30, client(2))
+
+      expect(await classifyCampaign(withKey.deps, id)).toEqual({
+        campaignId: id,
+        outcome: 'unresolved',
+        industry: null,
+        via: null,
+      })
+      expect(await stored(30)).toMatchObject({ industry: null, source: null })
+
+      answer = () => completion('Automotive')
+      expect(await classifyCampaign(withKey.deps, id)).toMatchObject({ outcome: 'set' })
+      expect(await stored(30)).toMatchObject({ industry: 'Automotive', source: 'llm' })
+      expect(at(prompts)).toContain('Kunde: IT Industry Client 1 AG')
+      expect(prompts[1]).toContain('Kunde: IT Industry Client 2 AG')
+    })
+
+    it('does the same when the backfill reclassifies', async () => {
+      const { id } = await created(31, client(1))
+      answer = () => completion('Automotive')
+      await classifyCampaign(withKey.deps, id)
+      answerAfterPush(31, client(2))
+
+      expect(await classifyCampaign(withKey.deps, id, { reclassify: true })).toMatchObject({
+        outcome: 'unresolved',
+        industry: null,
+      })
+      expect(await stored(31)).toMatchObject({ industry: null, source: null })
+    })
+
+    it('still takes the answer when the billed account turns out to be the client', async () => {
+      const { id } = await created(32, {})
+      answerAfterPush(32, { Client_Type__c: 'Direct' })
+
+      expect(await classifyCampaign(withKey.deps, id)).toMatchObject({ outcome: 'set' })
+      expect(await stored(32)).toMatchObject({ industry: 'Retail', source: 'llm' })
+    })
+  })
+
   it('gives a known brand its industry in the push itself, and asks no one', async () => {
     const summary = await push(record(3, { Name: 'DE2611 IT Industry LIDL Punkte' }))
 

@@ -15,16 +15,17 @@ import {
   type ExternalIdView,
 } from './service.ts'
 
-// /campaigns, registered inside its own admin scope, so the bearer check runs first. Campaigns
-// and companies are created only by the Salesforce webhook (POST
-// /inbound/salesforce/opportunities), and their own fields belong to it: a person reads them here and sets two
-// things: each platform's ids, here, through the same presets the setup service has always used,
-// and the campaign's industry (PUT /campaigns/:id/industry, src/modules/industries/routes.ts).
+// /campaigns, registered inside its own admin scope, so the bearer check runs first. Companies are
+// created only by the Salesforce webhook (POST /inbound/salesforce/opportunities), and so is every
+// campaign but the custom ones (`isCustom`), which the frontend makes through Supabase (migration
+// 0030). Their own fields belong to whoever made them: a person reads them here and sets two things:
+// each platform's ids, here, through the same presets the setup service has always used, and the
+// campaign's industry (PUT /campaigns/:id/industry, src/modules/industries/routes.ts).
 //
 // PUT /campaigns/:id/platforms/:platform is the whole id list for that platform. Adding ids and
 // renaming them (their labels) always works; changing or dropping an id answers 409
 // platform_has_data once that platform has written analytics for the campaign. DELETE takes the
-// platform off under the same rule.
+// platform off under the same rule. A custom campaign takes no platform: 409 custom_campaign.
 
 const externalRefResponse = externalRefSchema.nullable()
 
@@ -52,6 +53,8 @@ const campaignResponse = z.object({
   /** The client the campaign is for (a company, GET /companies); null until the CRM says who. */
   clientCompanyId: z.guid().nullable(),
   clientType: z.enum(CLIENT_TYPES).nullable(),
+  /** Made by hand for tracking pages: no CRM record, no platform ids. */
+  isCustom: z.boolean(),
   externalRef: externalRefResponse,
   createdAt: z.date(),
   updatedAt: z.date(),

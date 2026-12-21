@@ -90,7 +90,8 @@ const stored = (over: Record<string, unknown> = {}) => ({
 const knownCompany =
   (current: Record<string, unknown> = stored()): Respond =>
   (text) => {
-    if (text.includes('FROM app.company co')) return [{ company_id: COMPANY, owned: [CAMPAIGN] }]
+    if (text.includes('FROM app.company co'))
+      return [{ company_id: COMPANY, owned: [CAMPAIGN], custom: [] }]
     if (text.includes('INSERT INTO app.webhook')) return [{ id: WEBHOOK }]
     if (text.includes('FOR UPDATE')) return [current]
     if (text.includes('FROM app.webhook w')) return [listRow]

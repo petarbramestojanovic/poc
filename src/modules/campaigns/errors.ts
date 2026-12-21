@@ -15,6 +15,16 @@ export class CampaignNotFoundError extends CampaignSetupError {
   override readonly status = 404
 }
 
+/**
+ * The campaign was made by hand for tracking pages (migration 0030): it has no platform ids, no
+ * creatives and nothing to provision, and its one source is our own.
+ */
+export class CustomCampaignError extends CampaignSetupError {
+  override readonly name = 'CustomCampaignError'
+  override readonly code = 'custom_campaign'
+  override readonly status = 409
+}
+
 /** A re-push names another company than the one the campaign belongs to. Campaigns do not move. */
 export class CompanyMismatchError extends CampaignSetupError {
   override readonly name = 'CompanyMismatchError'

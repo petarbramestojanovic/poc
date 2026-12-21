@@ -2,16 +2,9 @@
 ;(function (window) {
   'use strict'
   var document = window.document
-  var FIELDS = [
-    'utm_source',
-    'utm_medium',
-    'utm_campaign',
-    'utm_content',
-    'utm_term',
-    'brame_1',
-    'brame_2',
-    'brame_3',
-  ]
+  var FIELDS = 'utm_source utm_medium utm_campaign utm_content utm_term klea_1 klea_2 klea_3'.split(
+    ' ',
+  )
 
   try {
     var script =
@@ -21,10 +14,15 @@
     if (!campaign) return
     var language = script.getAttribute('data-language') || ''
     var endpoint = new window.URL('event', script.src).href
-    var brame = (window.brame = window.brame || {})
-    var tags = (brame.tags = brame.tags || {})
-    if (tags[campaign]) return // the same tag twice on one page counts once
-    var key = 'brame:' + campaign
+    // An element with id="klea" is window.klea too, but inherited: not ours to use.
+    var klea = {}.hasOwnProperty.call(window, 'klea') && window.klea
+    if (Object(klea) !== klea) klea = window.klea = {}
+    var tags = (klea.tags = klea.tags || {})
+    if (tags[campaign]) return // the same tag twice counts once
+    var calls = (klea.q = Array.isArray(klea.q) ? klea.q : [])
+    // A tag added to a loaded page: what other tags have sent is not its own.
+    var skip = (document.readyState === 'complete' && calls.sent) || 0
+    var key = 'klea:' + campaign
   } catch {
     return
   }
@@ -56,11 +54,11 @@
         })
         .catch(function () {})
     } catch {
-      // nothing to do: the page must never notice
+      // never into the page
     }
   }
 
-  /** This page's values: the URL parameters and the referrer, '' for each one missing. */
+  /** This page's URL parameters and referrer, '' for each one missing. */
   function current() {
     var params = new window.URLSearchParams(window.location.search)
     var values = { referrer: document.referrer || '' }
@@ -85,32 +83,45 @@
     try {
       window.sessionStorage.setItem(key, JSON.stringify(values))
     } catch {
-      // storage blocked: a conversion then uses the page it happens on
+      // blocked: a conversion uses the page it happens on
     }
   }
+
+  var visited = false
+  var sent = 0
 
   function visit() {
     var page = current()
-    // The tab remembers how the visitor arrived: the landing page, or a newer click with parameters.
+    // How the visitor arrived: the landing page, or a newer click with parameters.
     if (page.tagged || !kept()) keep(page.values)
     send('visit', page.values)
+    visited = true
+    convert()
   }
 
-  tags[campaign] = function conversion() {
-    send('conversion', kept() || current().values)
-  }
-
-  /** brame.conversion() reports one for every campaign on the page; with an id, for that one. */
-  brame.conversion = function (id) {
-    for (var name in tags) {
-      if (Object.prototype.hasOwnProperty.call(tags, name) && (!id || id === name)) {
-        try {
-          tags[name]()
-        } catch {
-          // never into the page
-        }
+  /** Sends the conversions called since last time; one without an id is for every campaign. */
+  function convert() {
+    if (!visited) return
+    while (sent < calls.length) {
+      var id = calls[sent++]
+      if (id && typeof id === 'string' ? id === campaign : sent > skip) {
+        send('conversion', kept() || current().values)
       }
     }
+    calls.sent = sent
+  }
+  tags[campaign] = convert
+
+  // A page may hold on to the snippet's conversion(), which pushes: so push sends.
+  klea.conversion = calls.push = function (id) {
+    calls[calls.length] = id
+    Object.keys(tags).forEach(function (name) {
+      try {
+        tags[name]()
+      } catch {
+        // never into the page
+      }
+    })
   }
 
   try {
