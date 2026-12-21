@@ -24,7 +24,8 @@ export interface IndustryDefinition {
 export interface ClassificationSubject {
   id: string
   name: string
-  /** The client's name when the campaign has a client, else the billed company's. */
+  /** The client when the campaign has one, else the billed company. */
+  companyId: string
   companyName: string
   country: string | null
   industry: string | null
@@ -38,6 +39,7 @@ export async function loadForClassification(
   const rows = await q.query<{
     id: string
     name: string
+    company_id: string
     company_name: string
     country: string | null
     industry: string | null
@@ -49,6 +51,7 @@ export async function loadForClassification(
     : {
         id: row.id,
         name: row.name,
+        companyId: row.company_id,
         companyName: row.company_name,
         country: row.country,
         industry: row.industry,
@@ -61,26 +64,37 @@ export async function listIndustries(q: Queryable): Promise<IndustryDefinition[]
   return q.query<IndustryDefinition>(sql.list_industries)
 }
 
-/** Sets the industry only while the campaign has none; false when it had one by then. */
+/** What the classifier decided, and the company it decided it for (ClassificationSubject). */
+export interface IndustryDecision {
+  industry: string
+  source: Exclude<IndustrySource, 'manual'>
+  companyId: string
+}
+
+/**
+ * Sets the industry only while the campaign has none and is for the same company; false when that
+ * no longer held.
+ */
 export async function setIndustryIfEmpty(
   q: Queryable,
   campaignId: string,
-  industry: string,
-  source: Exclude<IndustrySource, 'manual'>,
+  { industry, source, companyId }: IndustryDecision,
 ): Promise<boolean> {
-  return (await q.query(sql.set_industry_if_empty, [campaignId, industry, source])).length === 1
+  const params = [campaignId, industry, source, companyId]
+  return (await q.query(sql.set_industry_if_empty, params)).length === 1
 }
 
-/** Replaces a value the classifier set, never a person's; false when nothing was written. */
+/**
+ * Replaces a value the classifier set, never a person's, while the campaign is for the same
+ * company; false when nothing was written.
+ */
 export async function setIndustryUnlessManual(
   q: Queryable,
   campaignId: string,
-  industry: string,
-  source: Exclude<IndustrySource, 'manual'>,
+  { industry, source, companyId }: IndustryDecision,
 ): Promise<boolean> {
-  return (
-    (await q.query(sql.set_industry_unless_manual, [campaignId, industry, source])).length === 1
-  )
+  const params = [campaignId, industry, source, companyId]
+  return (await q.query(sql.set_industry_unless_manual, params)).length === 1
 }
 
 /**

@@ -333,6 +333,27 @@ describe('a campaign made by hand, beside the service', () => {
       expect((await admin('GET', `/campaigns/${id}`)).body).toMatchObject({ isCustom: true })
     })
 
+    it('bills nobody: its company counts it as a client only (GET /companies)', async () => {
+      await pushed(record(1))
+      const counts = async (ref: string) => {
+        const { body } = await admin<
+          { externalRef: { id: string } | null; campaigns: number; clientCampaigns: number }[]
+        >('GET', '/companies')
+        const company = body.find((c) => c.externalRef?.id === ref)
+        return [company?.campaigns, company?.clientCampaigns]
+      }
+      expect([await counts(AGENCY), await counts(DAIRY)]).toEqual([
+        [1, 0],
+        [0, 1],
+      ])
+      await create('IT Custom Landing page', await companyId(DAIRY))
+      await create('IT Custom Other page', await companyId(DAIRY), await companyId(AGENCY))
+      expect([await counts(AGENCY), await counts(DAIRY)]).toEqual([
+        [1, 0],
+        [0, 3],
+      ])
+    })
+
     it('takes an industry from a person, like any campaign', async () => {
       const id = await create('IT Custom Landing page', SEED.companyId)
       await db.query(
@@ -557,16 +578,46 @@ describe('a campaign made by hand, beside the service', () => {
       }
     })
 
-    it('warn when a person picks it for a report by name: it can never have rows there', async () => {
+    // It can never have rows there, and its account can change: a list that named it would then hold
+    // a campaign of another company, and be refused the next time it is saved.
+    it('cannot name it, when they are made or changed, not even beside a deal', async () => {
       const reports = await setUpReports()
       const id = await addCustom(reports.company)
-      const { status, body } = await admin<Saved>(
-        'PATCH',
-        `/webhooks/${reports.webhooks[0]?.webhook?.id ?? ''}`,
-        { campaignIds: [id] },
-      )
-      expect(status).toBe(200)
-      expect(body.warnings.join()).toContain('IT Custom Landing page')
+      const deal = at(
+        await db.query<{ id: string }>('SELECT id FROM app.campaign WHERE external_id = $1', [
+          opp(1),
+        ]),
+      ).id
+      const hook = {
+        name: 'IT Custom named',
+        url: 'https://client.example.com/hook',
+        fields: FIELDS,
+      }
+      const mail = {
+        name: 'IT Custom named',
+        recipients: ['anna.berger@example.com'],
+        settings: { format: 'csv', fields: FIELDS },
+      }
+      const made = { companyId: reports.company, frequency: 'daily' }
+      const webhook = `/webhooks/${reports.webhooks[0]?.webhook?.id ?? ''}`
+      const report = `/email-reports/${reports.email.report?.id ?? ''}`
+      for (const [method, url, body] of [
+        ['POST', '/webhooks', { ...made, ...hook }],
+        ['PATCH', webhook, {}],
+        ['POST', '/email-reports', { ...made, ...mail }],
+        ['PATCH', report, {}],
+      ] as const) {
+        const refused = await admin<{ message: string }>(method, url, {
+          ...body,
+          campaignIds: [deal, id],
+        })
+        expect(refused.status).toBe(422)
+        expect(refused.body.message).toContain('made by hand')
+        expect(refused.body.message).toContain(id)
+        expect(refused.body.message).not.toContain(deal)
+      }
+      expect((await admin('PATCH', webhook, { campaignIds: [deal] })).status).toBe(200)
+      expect((await admin('PATCH', report, { campaignIds: [deal] })).status).toBe(200)
     })
   })
 })

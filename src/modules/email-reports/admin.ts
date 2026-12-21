@@ -287,21 +287,29 @@ function firstRun(cron: string, timezone: string, now: Date): Date {
   }
 }
 
-/** The company exists, and every listed campaign is its own: a report never crosses companies. */
+/**
+ * The company exists, and every listed campaign is its own (a report never crosses companies) and
+ * not made by hand: such a campaign never has numbers here, and its account can change.
+ */
 async function checkCampaigns(
   q: Queryable,
   companyId: string,
   campaignIds: readonly string[] | null,
 ): Promise<void> {
-  const [company] = await q.query<{ company_id: string; owned: string[] }>(sql.company_campaigns, [
-    companyId,
-    campaignIds ?? [],
-  ])
+  const [company] = await q.query<{ company_id: string; owned: string[]; custom: string[] }>(
+    sql.company_campaigns,
+    [companyId, campaignIds ?? []],
+  )
   if (!company) throw new InvalidEmailReportError(`company ${companyId} does not exist`)
   const foreign = (campaignIds ?? []).filter((campaign) => !company.owned.includes(campaign))
   if (foreign.length > 0) {
     throw new InvalidEmailReportError(
       `not campaigns of company ${companyId}: ${foreign.join(', ')}`,
+    )
+  }
+  if (company.custom.length > 0) {
+    throw new InvalidEmailReportError(
+      `campaigns made by hand have no numbers to report: ${company.custom.join(', ')}`,
     )
   }
 }
